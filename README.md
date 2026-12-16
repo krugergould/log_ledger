@@ -133,11 +133,19 @@ runs locally; it calls no external service and never sees keys or the plaintext 
 - **Credential issuance logs:** log issuance and revocation of certificates or API keys (encrypt the details,
   keep serial numbers and timestamps verifiable).
 
+## AI agents
+
+Record each action an AI agent takes (model calls, tool calls and results, policy decisions, human approvals) as signed
+entries, keep prompts and outputs off the ledger as keyed commitments, and export an evidence pack an auditor can verify
+offline: `kruger agent-pack` and `kruger verify-pack`. See [docs/AGENTS.md](docs/AGENTS.md) and run
+`node examples/agent-demo.js`.
+
 ## Library
 
 ```js
 const { Ledger } = require('kruger-chain');           // src/ledger.js
 const { generateKeyPair, signEntry } = require('kruger-chain/src/crypto');
+const { AgentRecorder, buildEvidencePack, verifyEvidencePack } = require('kruger-chain/src/agent');
 ```
 
 See [examples/quickstart.js](examples/quickstart.js).

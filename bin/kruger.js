@@ -15,6 +15,7 @@ const { parseArgs } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const { Ledger } = require('../src/ledger');
 const kcrypto = require('../src/crypto');
+const agent = require('../src/agent');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HTTP_TIMEOUT_MS = 15000;
@@ -549,6 +550,39 @@ function cmdDecrypt(o) {
   }
 }
 
+function cmdAgentPack(o) {
+  const dir = need(o, 'data-dir', 'agent-pack');
+  const outFile = need(o, 'out', 'agent-pack');
+  const { blocks, parseErrors } = loadBlocks(dir);
+  if (parseErrors.length) throw new CliError(`refusing to build a pack: ${parseErrors[0].message}`);
+  const checkpoint = o.checkpoint !== undefined ? readCheckpointFile(o.checkpoint) : undefined;
+  let pack;
+  try {
+    pack = agent.buildEvidencePack({ blocks, checkpoint, from: o.from, to: o.to, session: o.session, agentId: o.agent });
+  } catch (e) {
+    throw new CliError(e.message);
+  }
+  writeJsonFile(outFile, pack, { force: !!o.force });
+  if (o.report !== undefined) writeNewFile(o.report, agent.renderPackReport(pack, agent.verifyEvidencePack(pack)), { force: !!o.force });
+  out({ ok: true, out: outFile, report: o.report, checkpoint: pack.checkpoint, ledger: pack.ledger, summary: pack.summary });
+}
+
+function cmdVerifyPack(o) {
+  const pack = readJsonFile(need(o, 'pack', 'verify-pack'), 'pack');
+  const pinned = o.checkpoint !== undefined ? readCheckpointFile(o.checkpoint) : undefined;
+  const r = agent.verifyEvidencePack(pack, pinned);
+  const result = { valid: r.valid, anchored: r.anchored, errors: r.errors, warnings: r.warnings, summary: r.summary };
+  if (!pinned) result.note = 'anchored: false. Without --checkpoint this only shows the pack is self-consistent; anyone can build one. Compare it with a checkpoint you obtained independently.';
+  if (o.report !== undefined) writeNewFile(o.report, agent.renderPackReport(pack, r), { force: !!o.force });
+  out(result);
+  if (!r.valid || (pinned && !r.anchored)) {
+    process.stderr.write(`kruger: evidence pack ${r.valid ? 'NOT ANCHORED' : 'INVALID'} (${r.errors.map((e) => e.code).join(', ')})\n`);
+    process.exitCode = 2;
+  } else if (!pinned) {
+    process.stderr.write('kruger: evidence pack is self-consistent but NOT anchored (no --checkpoint given)\n');
+  }
+}
+
 // ---------------------------------------------------------------- command table / help
 
 const COMMANDS = {
@@ -669,6 +703,39 @@ const COMMANDS = {
     options: { server: { type: 'string' }, 'data-dir': { type: 'string' }, out: { type: 'string' }, force: { type: 'boolean' } },
     help: ['  --server <url>    read from a running server', '  --data-dir <dir>  compute offline from blocks.jsonl (chain must validate)', '  --out <file>      also save as JSON (refuses to overwrite)', '  --force           allow --out to replace an existing regular file', '', 'Prints {index, hash, ts, ledger}; `ledger` is the ledger id (genesis block hash) that `append --ledger` needs.'],
     run: cmdCheckpoint,
+  },
+  'agent-pack': {
+    summary: 'offline: export an evidence pack of AI agent actions (entries, proofs, header chain, control mapping)',
+    usage: 'kruger agent-pack --data-dir <dir> --out <file> [--checkpoint <file>] [--from <iso>] [--to <iso>] [--session <id>] [--agent <id>] [--report <file.md>] [--force]',
+    options: {
+      'data-dir': { type: 'string' }, out: { type: 'string' }, checkpoint: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
+      session: { type: 'string' }, agent: { type: 'string' }, report: { type: 'string' }, force: { type: 'boolean' },
+    },
+    help: [
+      '  --data-dir <dir>     directory containing blocks.jsonl (the chain must validate)',
+      '  --out <file>         where to write the pack JSON (refuses to overwrite)',
+      '  --checkpoint <file>  anchor the pack to this checkpoint (default: the current head). Publish it somewhere independent.',
+      '  --from / --to <iso>  only events with ts in this range',
+      '  --session <id>       only one agent session;  --agent <id>  only one agent',
+      '  --report <file.md>   also write a short human-readable report',
+      '',
+      'Only sealed, plaintext agent.* entries are exported. Content is never in the pack: entries carry keyed commitments only.',
+    ],
+    run: cmdAgentPack,
+  },
+  'verify-pack': {
+    summary: 'offline: verify an agent evidence pack, optionally against a pinned checkpoint',
+    usage: 'kruger verify-pack --pack <file> [--checkpoint <file>] [--report <file.md>] [--force]',
+    options: { pack: { type: 'string' }, checkpoint: { type: 'string' }, report: { type: 'string' }, force: { type: 'boolean' } },
+    help: [
+      '  --pack <file>        evidence pack from `kruger agent-pack`',
+      '  --checkpoint <file>  checkpoint you obtained independently; the pack must be anchored to exactly that block',
+      '  --report <file.md>   also write a short human-readable report',
+      '',
+      'Checks header hashes and links, every entry signature and schema, every inclusion proof, and the order of each session.',
+      'With --checkpoint: exit 0 only if valid AND anchored, 2 otherwise. Without it: exit 0 if self-consistent, 2 if invalid.',
+    ],
+    run: cmdVerifyPack,
   },
   decrypt: {
     summary: 'offline: decrypt an encrypted entry payload to stdout',

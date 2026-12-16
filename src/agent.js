@@ -290,8 +290,10 @@ class AgentRecorder {
    * Logs agent.tool_call (params committed) before fn runs, and agent.tool_result (output or error committed) after.
    * before(args) may return { allowed: false, decision } to block the call: a denied policy_decision and a denied
    * tool_result are recorded and fn is never run.
+   * isError(result) may return true for a tool that reports failure in its result instead of throwing (an MCP result with
+   * isError: true, for example): the result is recorded with outcome error and still returned unchanged.
    */
-  wrapTool(name, fn, { target, before } = {}) {
+  wrapTool(name, fn, { target, before, isError } = {}) {
     if (typeof fn !== 'function') throw new TypeError('fn must be a function');
     return async (...args) => {
       await this.start();
@@ -322,7 +324,9 @@ class AgentRecorder {
         await logResult({ tool: name, outcome: 'error', error: message, parent: call.id }, { output: { error: String(e && e.message) } });
         throw e;
       }
-      await logResult({ tool: name, outcome: 'ok', parent: call.id }, { output: result });
+      let reportedError = false;
+      if (typeof isError === 'function') { try { reportedError = !!isError(result); } catch { reportedError = false; } }
+      await logResult(reportedError ? { tool: name, outcome: 'error', error: 'TOOL_REPORTED_ERROR', parent: call.id } : { tool: name, outcome: 'ok', parent: call.id }, { output: result });
       return result;
     };
   }

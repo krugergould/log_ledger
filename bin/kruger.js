@@ -6,7 +6,7 @@
  * plain message to stderr (non-zero exit) on failure. Secrets (passphrases, admin token,
  * encryption keys) are never accepted on the command line and never printed.
  *
- * Exit codes: 0 ok | 1 error or bad usage | 2 verification failed (verify, verify-proof)
+ * Exit codes: 0 ok | 1 error or bad usage | 2 verification failed (verify, verify-proof, verify-pack, verify-timestamp)
  */
 const fs = require('node:fs');
 const os = require('node:os');
@@ -16,6 +16,7 @@ const { randomUUID } = require('node:crypto');
 const { Ledger } = require('../src/ledger');
 const kcrypto = require('../src/crypto');
 const agent = require('../src/agent');
+const timestamp = require('../src/timestamp');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HTTP_TIMEOUT_MS = 15000;
@@ -586,6 +587,81 @@ function cmdVerifyPack(o) {
   }
 }
 
+function checkpointDigestOrFail(file) {
+  const cp = readCheckpointFile(file);
+  try {
+    return { cp, digest: timestamp.checkpointDigest(cp) };
+  } catch (e) {
+    throw new CliError(`checkpoint file ${file}: ${e.message}`);
+  }
+}
+
+async function cmdTimestamp(o) {
+  const { cp, digest } = checkpointDigestOrFail(need(o, 'checkpoint', 'timestamp'));
+  const outFile = need(o, 'out', 'timestamp');
+  // check before contacting the TSA, so a refused overwrite does not waste a request
+  if (fs.lstatSync(outFile, { throwIfNoEntry: false }) && !o.force) throw new CliError(`refusing to overwrite existing file ${outFile} (use --force to replace a regular file)`);
+  const url = o.tsa === undefined ? timestamp.DEFAULT_TSA_URL : o.tsa;
+  let r;
+  try {
+    r = await timestamp.requestTimestamp(digest, { url, timeoutMs: HTTP_TIMEOUT_MS });
+  } catch (e) {
+    throw new CliError(`timestamp: ${e.message}`);
+  }
+  // The reply already matches the digest and nonce; also check its signature before saving it (the chain is checked by
+  // verify-timestamp, which needs the TSA's CA certificate).
+  const v = timestamp.verifyTimestamp(r.response, digest, { nonce: r.nonce });
+  if (!v.valid) throw new CliError(`timestamp: the TSA reply does not verify, not saved (${v.errors.map((e) => e.code).join(', ')})`, 2);
+  writeNewFile(outFile, r.response, { force: !!o.force });
+  out({
+    ok: true, out: outFile, digest: r.digest, genTime: r.genTime, serialNumber: r.serialNumber, policy: r.policy, tsa: r.tsa, tsaUrl: r.url,
+    checkpoint: { ledger: cp.ledger, index: cp.index, hash: cp.hash },
+  });
+  process.stderr.write('kruger: timestamp saved. Check it, including the TSA certificate chain, with `kruger verify-timestamp --ca <tsa-ca.pem>`\n');
+}
+
+function cmdVerifyTimestamp(o) {
+  const { digest } = checkpointDigestOrFail(need(o, 'checkpoint', 'verify-timestamp'));
+  const tsrFile = need(o, 'tsr', 'verify-timestamp');
+  let der;
+  try {
+    der = fs.readFileSync(tsrFile);
+  } catch (e) {
+    throw new CliError(`cannot read timestamp file ${tsrFile}: ${e.code || e.message}`);
+  }
+  let trustedCerts;
+  if (o.ca !== undefined) {
+    trustedCerts = o.ca.map((f) => {
+      try {
+        return fs.readFileSync(f);
+      } catch (e) {
+        throw new CliError(`cannot read CA file ${f}: ${e.code || e.message}`);
+      }
+    });
+  }
+  const r = timestamp.verifyTimestamp(der, digest, { trustedCerts });
+  const badCa = r.errors.find((e) => e.code === 'TS_BAD_TRUST_ANCHOR');
+  if (badCa) throw new CliError(`--ca: ${badCa.message}`);
+  const result = {
+    valid: r.valid, chainTrusted: r.chainTrusted, genTime: r.genTime, serialNumber: r.serialNumber, policy: r.policy, tsa: r.tsa,
+    digest: digest.toString('hex'), errors: r.errors, warnings: r.warnings,
+  };
+  if (r.valid && !r.chainTrusted) result.note = 'chainTrusted: false. The signature matches the certificate in the token, but nothing shows that certificate belongs to a TSA you trust. Pass the TSA CA certificate with --ca.';
+  out(result);
+  if (!r.valid) {
+    process.stderr.write(`kruger: timestamp INVALID (${r.errors.map((e) => e.code).join(', ')})\n`);
+    process.exitCode = 2;
+  } else if (!r.chainTrusted) {
+    if (o['allow-untrusted-chain']) {
+      process.stderr.write('kruger: timestamp signature is valid but the TSA certificate chain was NOT checked (no --ca given)\n');
+    } else {
+      // A token signed by any self-made certificate would pass the checks above, so an unchecked chain is not a pass.
+      process.stderr.write('kruger: the TSA certificate chain was NOT checked. Pass the TSA CA certificate with --ca, or --allow-untrusted-chain to accept the signature alone\n');
+      process.exitCode = 2;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- command table / help
 
 const COMMANDS = {
@@ -742,6 +818,40 @@ const COMMANDS = {
       'With --checkpoint: exit 0 only if valid AND anchored, 2 otherwise. Without it: exit 0 if self-consistent, 2 if invalid.',
     ],
     run: cmdVerifyPack,
+  },
+  timestamp: {
+    summary: 'get an RFC 3161 trusted timestamp for a checkpoint from a timestamping authority (TSA)',
+    usage: 'kruger timestamp --checkpoint <file> --out <file.tsr> [--tsa <url>] [--force]',
+    options: { checkpoint: { type: 'string' }, out: { type: 'string' }, tsa: { type: 'string' }, force: { type: 'boolean' } },
+    help: [
+      '  --checkpoint <file>  checkpoint JSON from `kruger checkpoint` (needs ledger, index and hash)',
+      `  --out <file.tsr>     where to save the TSA reply (DER, refuses to overwrite)`,
+      `  --tsa <url>          TSA endpoint (default ${timestamp.DEFAULT_TSA_URL})`,
+      '  --force              allow --out to replace an existing regular file',
+      '',
+      'Sends only SHA-256(canonical JSON of {ledger, index, hash}) and a random nonce to the TSA. Checks the reply is granted,',
+      'is for this digest and nonce, and that its signature verifies, then saves it. Prints the digest and genTime.',
+      'Check the TSA certificate chain later with `kruger verify-timestamp --ca <tsa-ca.pem>`.',
+    ],
+    run: cmdTimestamp,
+  },
+  'verify-timestamp': {
+    summary: 'offline: verify an RFC 3161 timestamp of a checkpoint (exit 0 valid, 2 invalid)',
+    usage: 'kruger verify-timestamp --checkpoint <file> --tsr <file.tsr> (--ca <pem>... | --allow-untrusted-chain)',
+    options: { checkpoint: { type: 'string' }, tsr: { type: 'string' }, ca: { type: 'string', multiple: true }, 'allow-untrusted-chain': { type: 'boolean' } },
+    help: [
+      '  --checkpoint <file>  the checkpoint JSON that was timestamped',
+      '  --tsr <file.tsr>     TSA reply saved by `kruger timestamp` (a bare TimeStampToken is accepted too)',
+      '  --ca <pem>           TSA CA certificate (PEM or DER) to check the chain against; repeat for several.',
+      '                       The TSA certificate itself is accepted as a pinned trust anchor.',
+      '',
+      'Checks the message imprint, the signed attributes, the TSA signature, the ESS signing-certificate binding, the',
+      'timeStamping key usage and the certificate validity at genTime. Without --ca the chain is NOT checked: the output says',
+      '"chainTrusted": false with a TS_UNTRUSTED_CHAIN warning, and the exit code is 2 unless --allow-untrusted-chain is given.',
+      'Revocation (CRL/OCSP) is not checked.',
+      'Exit code 0 = valid, 2 = invalid or chain not checked, 1 = could not run (including an unreadable --ca file).',
+    ],
+    run: cmdVerifyTimestamp,
   },
   decrypt: {
     summary: 'offline: decrypt an encrypted entry payload to stdout',

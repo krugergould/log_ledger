@@ -140,6 +140,38 @@ entries, keep prompts and outputs off the ledger as keyed commitments, and expor
 offline: `kruger agent-pack` and `kruger verify-pack`. See [docs/AGENTS.md](docs/AGENTS.md) and run
 `node examples/agent-demo.js`.
 
+Adapters for the Vercel AI SDK, the OpenAI Agents SDK and MCP clients are in `src/adapters.js` (no extra
+dependencies); see the "Framework adapters" section of docs/AGENTS.md.
+
+## Trusted timestamps
+
+A checkpoint you keep yourself shows the chain was not rewritten after you saved it, but not *when* you saved it. An RFC 3161
+timestamp adds that: an independent Time-Stamping Authority (TSA) signs a statement that a checkpoint existed at a given time.
+
+```sh
+kruger checkpoint --data-dir ./data --out checkpoint.json
+kruger timestamp --checkpoint checkpoint.json --out checkpoint.tsr            # default TSA: https://freetsa.org/tsr
+kruger verify-timestamp --checkpoint checkpoint.json --tsr checkpoint.tsr --ca tsa-ca.pem   # exit 0 valid, 2 invalid
+```
+
+- **What is sent:** only `SHA-256(canonical JSON of {ledger, index, hash})` and a random nonce. Nothing else leaves your host.
+  Pick another TSA with `--tsa <url>`.
+- **What it proves:** the checkpoint existed no later than `genTime`, according to a TSA whose signature you checked.
+  A chain that validates against that checkpoint (`kruger verify --checkpoint`) ties every older block to the same time. `verify-timestamp` checks the imprint, the signed attributes, the TSA
+  signature (RSA, RSA-PSS, ECDSA or Ed25519), that the certificate is for timestamping and was valid at `genTime`, and,
+  with `--ca`, that it chains to the TSA CA certificate you give it.
+- **Without `--ca` the chain is not checked.** The output then says `"chainTrusted": false` with a `TS_UNTRUSTED_CHAIN`
+  warning, and the command exits 2 unless you pass `--allow-untrusted-chain`, because a token signed by any self-made
+  certificate would pass the other checks. Get the TSA's CA certificate from the TSA itself, or cross-check with
+  `openssl ts -verify -digest <hex> -in checkpoint.tsr -CAfile tsa-ca.pem`.
+- **What it does not prove:** that the entries are true, complete or were written at the time their `ts` says, or anything
+  about blocks after the checkpoint. It is only as trustworthy as the TSA and its keys. Revocation (CRL/OCSP) is not checked.
+- **EU qualified timestamps** (eIDAS) need a qualified TSA listed on an EU trusted list; a free TSA does not give one.
+  A timestamp is evidence, and it does not on its own make anyone compliant with anything.
+
+Library: `require('kruger-chain/src/timestamp')` exports `checkpointDigest`, `buildTimestampRequest`, `requestTimestamp`,
+`parseTimestampResponse` and `verifyTimestamp`.
+
 ## Library
 
 ```js
@@ -162,7 +194,7 @@ See [examples/quickstart.js](examples/quickstart.js).
 - **Fails closed.** On startup the server validates the whole stored chain and refuses to run if `blocks.jsonl` is
   corrupt. That needs manual repair or a restore from backup; see [SECURITY.md](SECURITY.md#recovering-from-a-corrupt-chain).
 - Timestamps are claimed by authors and only checked against the server clock within a skew window (default
-  5 minutes, `--skew-ms`). They are not trusted time. Use an external timestamping service for that.
+  5 minutes, `--skew-ms`). They are not trusted time. For trusted time, timestamp checkpoints (see "Trusted timestamps").
 - Entries are append-only and permanent. There is no delete, so do not store data you may be required to erase
   (store it encrypted and destroy the key, or keep it off-ledger and store only its hash).
 - The server speaks plain HTTP and has no TLS: run it on loopback or behind a TLS reverse proxy.

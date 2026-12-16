@@ -64,6 +64,32 @@ salt and the canonical JSON of the value. Keep the content in your own systems i
   and the logging failure goes to `rec.logFailures` and the `onLogError` callback. This keeps a caller from retrying a
   payment that already happened.
 
+## Framework adapters
+
+`src/adapters.js` connects a recorder to common agent frameworks. It has no dependency on any of them: each adapter only
+uses the framework's public shape, so plain objects work in tests.
+
+```js
+const { wrapAiSdkTools, aiSdkStepRecorder, wrapOpenAIAgentsTools, wrapMcpClient } = require('kruger-chain/src/adapters');
+
+// Vercel AI SDK: log every tool call and every model step.
+const result = await generateText({ model, tools: wrapAiSdkTools(recorder, tools), onStepFinish: aiSdkStepRecorder(recorder, { provider: 'openai' }) });
+
+// OpenAI Agents SDK: wrap function tools before handing them to the agent.
+const agent = new Agent({ name: 'support', tools: wrapOpenAIAgentsTools(recorder, [lookupOrder, refund]) });
+
+// MCP: wrap a connected client; callTool is logged, everything else passes through.
+const mcp = wrapMcpClient(recorder, client, { target: 'mcp://files' });
+```
+
+- Each adapter accepts `before(input, toolName)`, the same policy hook as `wrapTool`, to block a call and record why.
+- Arguments, results and prompts are committed, never stored. Tool names, outcomes, the model name and token counts are
+  plain text.
+- An MCP result with `isError: true` is recorded with outcome `error` and returned unchanged.
+- `aiSdkStepRecorder` never throws: a logging failure goes to `onError`, so it cannot break the model call.
+- The adapters record what the framework hands them. A tool the framework runs without going through `execute` or
+  `invoke` (a hosted tool such as web search) is not recorded.
+
 ## Evidence packs
 
 ```sh
@@ -87,6 +113,22 @@ The control mapping says which controls the evidence **can support** (EU AI Act 
 CC8.1; ISO/IEC 42001 A.6.2.8; NIST SP 800-53 AU-9). It is evidence, not certification. Do not describe it as making
 anyone compliant.
 
+## Trusted timestamps
+
+Entry timestamps are claimed by the agent and only checked against the server clock. To show an auditor when the
+evidence existed, timestamp the checkpoint a pack is anchored to with an RFC 3161 Time-Stamping Authority (TSA):
+
+```sh
+kruger timestamp --checkpoint checkpoint.json --out checkpoint.tsr            # sends only a hash of the checkpoint
+kruger verify-timestamp --checkpoint checkpoint.json --tsr checkpoint.tsr --ca tsa-ca.pem
+```
+
+Hand the auditor `pack.json`, `checkpoint.json` and `checkpoint.tsr`. The timestamp shows that the checkpoint, and so every
+event the pack anchors to it, existed no later than `genTime`, according to an authority independent of you. It does not
+show that the events are true or complete, or when each one happened before that. Without `--ca` the TSA certificate
+chain is not checked and the output says so. EU qualified timestamps need a qualified TSA on an EU trusted list. A
+timestamp is evidence; it does not make anyone compliant.
+
 ## What this does not guarantee
 
 - **Completeness only within the ledger.** Even a complete pack can only show what reached the ledger.
@@ -96,5 +138,6 @@ anyone compliant.
   approved; it is not the human's own signature. Next step: let reviewers sign approvals with their own keys.
 - **A pack is only as good as the checkpoint you compare it with.** Without an independently obtained checkpoint, a pack
   only shows it is self-consistent.
-- **Timestamps are author-claimed** within the server's skew window. Trusted time (RFC 3161) is a planned next step.
+- **Timestamps are author-claimed** within the server's skew window. An RFC 3161 timestamp of the checkpoint (above)
+  bounds when the evidence existed, not when each event happened.
 - Everything in [SECURITY.md](../SECURITY.md) about the underlying ledger still applies.

@@ -318,7 +318,7 @@ function checkpointDigest(checkpoint) {
   const cp = checkpoint;
   if (!cp || typeof cp !== 'object') throw fail('TS_CHECKPOINT_MALFORMED', 'checkpoint must be an object');
   if (typeof cp.ledger !== 'string' || !HEX64.test(cp.ledger)) {
-    throw fail('TS_CHECKPOINT_MALFORMED', 'checkpoint needs the 64-hex `ledger` id (`kruger checkpoint` includes it)');
+    throw fail('TS_CHECKPOINT_MALFORMED', 'checkpoint needs the 64-hex `ledger` id (`clearstamp checkpoint` includes it)');
   }
   if (!Number.isSafeInteger(cp.index) || cp.index < 0) throw fail('TS_CHECKPOINT_MALFORMED', 'checkpoint index must be a non-negative integer');
   if (typeof cp.hash !== 'string' || !HEX64.test(cp.hash)) throw fail('TS_CHECKPOINT_MALFORMED', 'checkpoint hash must be 64 lowercase hex chars');

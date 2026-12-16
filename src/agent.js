@@ -1,5 +1,5 @@
 'use strict';
-// Tallyseal for AI agents: record each action an AI agent takes as a signed ledger entry, keep private content OFF the
+// Clearstamp for AI agents: record each action an AI agent takes as a signed ledger entry, keep private content OFF the
 // ledger (keyed commitments only), and export an evidence pack that an auditor can verify offline.
 //
 // Nothing here adds new cryptography. It composes the ledger's existing primitives (Ed25519 entries, Merkle-sealed,
@@ -13,7 +13,8 @@ const { computeBlockHash, parseTs } = require('./block');
 const { Ledger } = require('./ledger');
 
 const SCHEMA_VERSION = 1;
-const PACK_FORMAT = 'tallyseal.evidence-pack';
+const PACK_FORMAT = 'clearstamp.evidence-pack';
+const LEGACY_PACK_FORMATS = ['tallyseal.evidence-pack']; // packs made before the rename still verify
 const PACK_VERSION = 1;
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -162,7 +163,7 @@ function isDefiniteRefusal(e) {
  *                     configVersion?, clock? })
  * Turns agent events into signed ledger entries and submits them in order.
  *   ledger: an in-process Ledger (entries are appended to it), or
- *   submit: async (entry) => any, e.g. httpSubmitter(url) to POST to a running `kruger serve`.
+ *   submit: async (entry) => any, e.g. httpSubmitter(url) to POST to a running `clearstamp serve`.
  * Content (prompts, tool params, outputs) is never sent: only commitments made with commitKey, which stays with you.
  */
 class AgentRecorder {
@@ -335,7 +336,7 @@ class AgentRecorder {
   flush() { return this._queue; }
 }
 
-/** httpSubmitter(serverUrl) -> async (entry) => response JSON. POSTs to a running `kruger serve` (POST /entries). */
+/** httpSubmitter(serverUrl) -> async (entry) => response JSON. POSTs to a running `clearstamp serve` (POST /entries). */
 function httpSubmitter(serverUrl, { timeoutMs = 10000 } = {}) {
   const base = String(serverUrl).replace(/\/+$/, '');
   return async (entry) => {
@@ -519,7 +520,7 @@ function verifyEvidencePack(pack, pinnedCheckpoint) {
   const warnings = [];
   const err = (code, message) => errors.push({ code, message });
   try {
-    if (!pack || pack.format !== PACK_FORMAT || pack.version !== PACK_VERSION) {
+    if (!pack || (pack.format !== PACK_FORMAT && !LEGACY_PACK_FORMATS.includes(pack.format)) || pack.version !== PACK_VERSION) {
       err('PACK_FORMAT', `not a ${PACK_FORMAT} v${PACK_VERSION}`);
       return { valid: false, anchored: false, complete: false, errors, warnings };
     }
@@ -606,7 +607,7 @@ function verifyEvidencePack(pack, pinnedCheckpoint) {
 function renderPackReport(pack, result) {
   const s = result.summary || pack.summary || {};
   const lines = [
-    '# Tallyseal agent evidence pack',
+    '# Clearstamp agent evidence pack',
     '',
     `- Ledger: \`${pack.ledger}\``,
     `- Checkpoint: block ${pack.checkpoint.index}, \`${pack.checkpoint.hash}\``,

@@ -1,12 +1,12 @@
-# kruger-chain server image. Zero runtime dependencies, so there is no install step.
+# clearstamp server image. Zero runtime dependencies, so there is no install step.
 #
-#   docker build -t kruger-chain .
-#   docker run -d --name kruger \
+#   docker build -t clearstamp .
+#   docker run -d --name clearstamp \
 #     -e KRUGER_ADMIN_TOKEN="$(cat /path/to/admin-token)" \   # or use a secret, see below
 #     -e KRUGER_ALLOWED_ACTORS="<actorHex>[,<actorHex>...]" \
-#     -v kruger-data:/data -p 127.0.0.1:8080:8080 \
+#     -v clearstamp-data:/data -p 127.0.0.1:8080:8080 \
 #     --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-#     kruger-chain
+#     clearstamp
 #
 # SECRETS: the admin token (KRUGER_ADMIN_TOKEN, 16+ chars) MUST be supplied at run time via the
 # environment or an orchestrator secret. It is never baked into the image and the CLI refuses to
@@ -44,7 +44,7 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 
-ENTRYPOINT ["/sbin/tini", "--", "node", "bin/kruger.js", "serve", "--data-dir", "/data", "--host", "0.0.0.0"]
+ENTRYPOINT ["/sbin/tini", "--", "node", "bin/clearstamp.js", "serve", "--data-dir", "/data", "--host", "0.0.0.0"]
 # Override CMD for extra flags (keep --port in sync with HEALTHCHECK/EXPOSE), e.g.
 #   --port 8080 --allow <actorHex> --auto-seal-ms 60000 --trust-proxy
 # or set KRUGER_ALLOWED_ACTORS and keep the default.

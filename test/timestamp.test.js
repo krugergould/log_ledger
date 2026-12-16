@@ -22,7 +22,7 @@ const ts = require('../src/timestamp');
 const { TsaSim } = require('./tsa-sim');
 
 const FIX = path.join(__dirname, 'fixtures');
-const BIN = path.join(__dirname, '..', 'bin', 'kruger.js');
+const BIN = path.join(__dirname, '..', 'bin', 'clearstamp.js');
 const b64 = (name) => Buffer.from(fs.readFileSync(path.join(FIX, name), 'utf8').replace(/\s+/g, ''), 'base64');
 const CA = fs.readFileSync(path.join(FIX, 'tsa-test-ca.crt'), 'utf8');
 const OTHER_CA = fs.readFileSync(path.join(FIX, 'other-test-ca.crt'), 'utf8');
@@ -34,7 +34,7 @@ const FIXTURE_DIGEST_HEX = 'de009c17c1180fa74e339b28e2da76cd5fa74a08c215902c5dc7
 const DIGEST = ts.checkpointDigest(FIXTURE_CHECKPOINT);
 
 const codes = (list) => list.map((x) => x.code);
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-ts-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-ts-'));
 
 function flip(buf, i) {
   const b = Buffer.from(buf);

@@ -207,7 +207,7 @@ test('end to end: recorder posts to a real server, then the CLI exports and veri
   } finally {
     await svc.close();
   }
-  const bin = path.join(__dirname, '..', 'bin', 'kruger.js');
+  const bin = path.join(__dirname, '..', 'bin', 'clearstamp.js');
   const run = (args) => { try { return { code: 0, out: execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (e) { return { code: e.status, out: e.stdout }; } };
   const cp = path.join(dir, 'cp.json');
   assert.strictEqual(run(['checkpoint', '--data-dir', dir, '--out', cp]).code, 0);

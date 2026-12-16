@@ -10,7 +10,7 @@ const { assertEntryLimits } = require('../src/limits');
 const { generateKeyPair, signEntry } = require('../src/crypto');
 
 const TOKEN = 'test-admin-token-0123456789';
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-svc-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-svc-'));
 const rm = (d) => fs.rmSync(d, { recursive: true, force: true });
 const kp = generateKeyPair();
 let n = 0;

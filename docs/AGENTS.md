@@ -1,4 +1,4 @@
-# Tallyseal for AI agents
+# Clearstamp for AI agents
 
 Record every action an AI agent takes as a signed, tamper-evident ledger entry, keep private content off the ledger, and
 hand an auditor an evidence pack they can verify offline without trusting you or the server for what the pack contains.
@@ -11,12 +11,12 @@ node examples/agent-demo.js        # in-process demo: record, seal, export, veri
 ## Recording
 
 ```js
-const { AgentRecorder, httpSubmitter } = require('kruger-chain/src/agent');
+const { AgentRecorder, httpSubmitter } = require('clearstamp/src/agent');
 
 const rec = new AgentRecorder({
   submit: httpSubmitter('http://127.0.0.1:8080'),   // or ledger: <in-process Ledger>
   ledgerId,                                          // from GET /checkpoint -> ledger (pin it)
-  privateKey,                                        // the agent's Ed25519 key (kruger keygen; must be on the allowlist)
+  privateKey,                                        // the agent's Ed25519 key (clearstamp keygen; must be on the allowlist)
   agentId: 'support-bot',
   commitKey, commitKeyId: 'tenant-acme-2026',        // 32+ byte key that never leaves you
   model: { provider: 'example', name: 'example-model', version: '2026-12' },
@@ -70,7 +70,7 @@ salt and the canonical JSON of the value. Keep the content in your own systems i
 uses the framework's public shape, so plain objects work in tests.
 
 ```js
-const { wrapAiSdkTools, aiSdkStepRecorder, wrapOpenAIAgentsTools, wrapMcpClient } = require('kruger-chain/src/adapters');
+const { wrapAiSdkTools, aiSdkStepRecorder, wrapOpenAIAgentsTools, wrapMcpClient } = require('clearstamp/src/adapters');
 
 // Vercel AI SDK: log every tool call and every model step.
 const result = await generateText({ model, tools: wrapAiSdkTools(recorder, tools), onStepFinish: aiSdkStepRecorder(recorder, { provider: 'openai' }) });
@@ -93,9 +93,9 @@ const mcp = wrapMcpClient(recorder, client, { target: 'mcp://files' });
 ## Evidence packs
 
 ```sh
-kruger checkpoint --data-dir ./data --out checkpoint.json      # publish this somewhere you do not control
-kruger agent-pack --data-dir ./data --out pack.json --from 2026-12-01T00:00:00Z --complete --report report.md
-kruger verify-pack --pack pack.json --checkpoint checkpoint.json --strict   # exit 0 only if valid, anchored, complete, no warnings
+clearstamp checkpoint --data-dir ./data --out checkpoint.json      # publish this somewhere you do not control
+clearstamp agent-pack --data-dir ./data --out pack.json --from 2026-12-01T00:00:00Z --complete --report report.md
+clearstamp verify-pack --pack pack.json --checkpoint checkpoint.json --strict   # exit 0 only if valid, anchored, complete, no warnings
 ```
 
 A pack holds the selected agent entries, an inclusion proof for each, the block headers from the oldest selected block up
@@ -119,8 +119,8 @@ Entry timestamps are claimed by the agent and only checked against the server cl
 evidence existed, timestamp the checkpoint a pack is anchored to with an RFC 3161 Time-Stamping Authority (TSA):
 
 ```sh
-kruger timestamp --checkpoint checkpoint.json --out checkpoint.tsr            # sends only a hash of the checkpoint
-kruger verify-timestamp --checkpoint checkpoint.json --tsr checkpoint.tsr --ca tsa-ca.pem
+clearstamp timestamp --checkpoint checkpoint.json --out checkpoint.tsr            # sends only a hash of the checkpoint
+clearstamp verify-timestamp --checkpoint checkpoint.json --tsr checkpoint.tsr --ca tsa-ca.pem
 ```
 
 Hand the auditor `pack.json`, `checkpoint.json` and `checkpoint.tsr`. The timestamp shows that the checkpoint, and so every

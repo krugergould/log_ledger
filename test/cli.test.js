@@ -10,12 +10,12 @@ const { Ledger } = require('../src/ledger');
 const { verifyEntry, signEntry, generateKeyPair, isAcceptableActor, loadKeystore } = require('../src/crypto');
 const { randomUUID } = require('node:crypto');
 
-const BIN = path.join(__dirname, '..', 'bin', 'kruger.js');
+const BIN = path.join(__dirname, '..', 'bin', 'clearstamp.js');
 const PASS = 'correct horse battery staple';
 const TOKEN = 'test-admin-token-0123456789abcdef';
 
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-cli-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-cli-'));
 }
 
 function childEnv(extra = {}) {

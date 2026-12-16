@@ -1,9 +1,9 @@
 # Usage reference
 
 All CLI commands print machine-readable JSON to stdout on success. Failures print one message to stderr and exit
-non-zero. Unknown flags are errors. `kruger <command> --help` prints help for any command.
+non-zero. Unknown flags are errors. `clearstamp <command> --help` prints help for any command.
 
-Run the CLI as `node bin/kruger.js` or, once installed, `kruger`.
+Run the CLI as `node bin/clearstamp.js` or, once installed, `clearstamp`.
 
 ## Exit codes
 
@@ -34,7 +34,7 @@ with `--force` it refuses a symlink or a non-regular file. Keystores are created
 ### keygen
 
 ```
-kruger keygen --out <keystore path> [--force]
+clearstamp keygen --out <keystore path> [--force]
 ```
 
 Creates an Ed25519 key pair and writes the private key to an encrypted keystore (scrypt + AES-256-GCM, mode 0600).
@@ -44,7 +44,7 @@ Prints `{"actor":"<64 hex chars>"}`: the public key, which is your actor id.
 ### append
 
 ```
-kruger append --keystore <path> --type <string> --data <json|@file> [--ledger <id>]
+clearstamp append --keystore <path> --type <string> --data <json|@file> [--ledger <id>]
               [--encrypt-key-file <path>] [--key-id <id>] [--out <file> [--force] | --server <url>]
 ```
 
@@ -55,7 +55,7 @@ mutually exclusive.
 - `--ledger <64-hex id>` is the ledger id (the genesis block hash), signed into the entry so it is valid on one ledger
   only. With `--server` and no `--ledger` the CLI fetches it from `GET /checkpoint` (`ledger`); that trusts the server to
   say which ledger you are writing to, so pin `--ledger` when that matters. With `--out` (or stdout) and no `--ledger`
-  the command fails with a clear error. Get the id from `kruger checkpoint`.
+  the command fails with a clear error. Get the id from `clearstamp checkpoint`.
 - `--data` is inline JSON, or `@path` to read JSON from a file.
 - `--encrypt-key-file` encrypts the payload with AES-256-GCM (`encryptEntryPayload`). The file holds exactly 32 raw
   bytes or 64 hex characters; any other length is refused. The ciphertext is bound by AAD to `{ledger, id, actor, type,
@@ -69,7 +69,7 @@ Output: `{"id","ledger","actor","entryHash","encrypted", ...}` plus `out`, `serv
 ### serve
 
 ```
-kruger serve --data-dir <dir> --port <n> [--host 127.0.0.1] (--allow <actorHex>... | --open-registration)
+clearstamp serve --data-dir <dir> --port <n> [--host 127.0.0.1] (--allow <actorHex>... | --open-registration)
              [--auto-seal-ms <n>] [--pin <checkpoint.json>] [--trust-proxy] [--max-body-bytes <n>]
              [--rate-ip <n>] [--rate-actor <n>] [--rate-global <n>] [--skew-ms <n>] [--max-store-bytes <n>]
 ```
@@ -102,7 +102,7 @@ Data directory contents: `blocks.jsonl` (one sealed block per line, append-only,
 ### seal
 
 ```
-kruger seal --server <url>
+clearstamp seal --server <url>
 ```
 
 Seals pending entries into a new block (admin). Prints `{"sealed":true,"index","hash","merkleRoot","entryCount"}` or
@@ -111,7 +111,7 @@ Seals pending entries into a new block (admin). Prints `{"sealed":true,"index","
 ### verify
 
 ```
-kruger verify --data-dir <dir> [--checkpoint <file>]
+clearstamp verify --data-dir <dir> [--checkpoint <file>]
 ```
 
 Offline. Loads `blocks.jsonl`, runs `Ledger.validate`, and with `--checkpoint` also `Ledger.verifyAgainstCheckpoint`
@@ -124,7 +124,7 @@ consistent view.
 ### proof
 
 ```
-kruger proof --server <url> --id <entry id> [--out <file> [--force]]
+clearstamp proof --server <url> --id <entry id> [--out <file> [--force]]
 ```
 
 Fetches the inclusion proof for a sealed entry:
@@ -140,7 +140,7 @@ Fetches the inclusion proof for a sealed entry:
 ### verify-proof
 
 ```
-kruger verify-proof --proof <file> [--checkpoint <file>]
+clearstamp verify-proof --proof <file> [--checkpoint <file>]
 ```
 
 Offline.
@@ -152,7 +152,7 @@ Offline.
   meaning its block is exactly the checkpointed block (same index, same hash). Exit 2 otherwise, and the output says
   which: `valid: false` (malformed or inconsistent, for example a forged `merkleRoot`), or `valid: true, anchored: false`
   (a proof for another block).
-- To cover an older block, pin a recent checkpoint and run `kruger verify --checkpoint` on the chain, or obtain a
+- To cover an older block, pin a recent checkpoint and run `clearstamp verify --checkpoint` on the chain, or obtain a
   checkpoint of that block.
 
 Prints `{"valid","anchored","blockIndex","blockHash","errors","note"?}`. The proof shows inclusion of an *entry hash*;
@@ -161,7 +161,7 @@ compare it with the hash of the entry you hold (`entryHash` in `append` output) 
 ### checkpoint
 
 ```
-kruger checkpoint (--server <url> | --data-dir <dir>) [--out <file> [--force]]
+clearstamp checkpoint (--server <url> | --data-dir <dir>) [--out <file> [--force]]
 ```
 
 Prints `{index, hash, ts, ledger}` for the head block, from a running server or computed offline from `blocks.jsonl`
@@ -171,7 +171,7 @@ also saves it. Publish this somewhere you do not control (see SECURITY.md).
 ### decrypt
 
 ```
-kruger decrypt --entry <file> --key-file <path>
+clearstamp decrypt --entry <file> --key-file <path>
 ```
 
 Offline. Requires a full signed entry (a bare payload envelope cannot be decrypted, because the ciphertext is bound to

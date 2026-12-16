@@ -12,7 +12,7 @@ const show = (label, value) => console.log(`${label}:`, typeof value === 'string
 
 async function main() {
   const ledger = new Ledger(); // with a server: submit: httpSubmitter(url), ledgerId from GET /checkpoint
-  const agentKey = generateKeyPair(); // the agent's signing key (keep it in a keystore: kruger keygen)
+  const agentKey = generateKeyPair(); // the agent's signing key (keep it in a keystore: clearstamp keygen)
   const commitKey = randomBytes(32); // per-tenant key for commitments; destroy it to crypto-shred that tenant's content
 
   const rec = new AgentRecorder({

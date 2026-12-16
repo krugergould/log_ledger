@@ -13,8 +13,7 @@
     "src",
     "README.md",
     "SECURITY.md",
-    "LICENSE",
-    "docs"
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"

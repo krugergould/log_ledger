@@ -7,7 +7,8 @@
 
 const nodeCrypto = require('node:crypto');
 const { canonicalize } = require('./canonical');
-const { signEntry, verifyEntry, entryHash, publicKeyOf } = require('./crypto');
+const { signEntry, verifyEntry, entryHash, entryLeaf, publicKeyOf } = require('./crypto');
+const { merkleRoot } = require('./merkle');
 const { computeBlockHash, parseTs } = require('./block');
 const { Ledger } = require('./ledger');
 
@@ -56,6 +57,16 @@ function checkCommitKey(key) {
  * two equal values from being linked, and destroying the key ("crypto-shredding") makes the commitment meaningless while
  * the ledger entry that holds it stays verifiable. Keep the value itself in your own systems, not on the ledger.
  */
+/**
+ * toJsonSafe(value) -> plain JSON. Dates become ISO strings, Buffers and class instances become their JSON form, undefined
+ * becomes null and BigInt becomes a string, so committing to whatever a tool returns never throws after the tool has run.
+ */
+function toJsonSafe(value) {
+  if (value === undefined) return null;
+  const text = JSON.stringify(value, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
+  return text === undefined ? null : JSON.parse(text);
+}
+
 function commit(value, key, keyId) {
   checkCommitKey(key);
   if (typeof keyId !== 'string' || keyId.length === 0 || keyId.length > 128) throw new TypeError('keyId must be a string of 1..128 chars');
@@ -137,6 +148,15 @@ function validateAgentEvent(type, data) {
 
 // ------------------------------------------------------------------ recorder
 
+const isDuplicate = (e) => !!e && (e.code === 'DUPLICATE_ID' || e.serverCode === 'duplicate_id');
+/** True when the ledger certainly did not store the entry: a 4xx answer (other than timeout or rate limit), or an in-process
+ * Ledger refusal (it throws with a code and no status). Timeouts, network errors and 5xx answers leave the outcome unknown. */
+function isDefiniteRefusal(e) {
+  if (!e) return false;
+  if (Number.isInteger(e.status)) return e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+  return typeof e.code === 'string' && e.code !== 'SUBMIT_TIMEOUT' && e.code !== 'SUBMIT_NETWORK' && !/^E[A-Z]+$/.test(e.code); // ECONNRESET etc.
+}
+
 /**
  * new AgentRecorder({ privateKey, ledgerId, submit | ledger, agentId, session?, commitKey, commitKeyId, model?, principal?,
  *                     configVersion?, clock? })
@@ -169,13 +189,40 @@ class AgentRecorder {
     this._prev = undefined;
     this._queue = Promise.resolve(); // events are signed and submitted strictly in order
     this._started = false;
+    this._retries = Number.isSafeInteger(opts.retries) && opts.retries >= 0 ? opts.retries : 2;
+    this._onLogError = typeof opts.onLogError === 'function' ? opts.onLogError : null;
+    this.halted = null; // set to the error once a submit failed in a way that leaves the ledger state unknown
+    this.logFailures = []; // errors from recording a tool's result after the tool had already run
   }
 
   get actor() { return this._actor; }
   get seq() { return this._seq; }
 
-  /** commit to a value with this recorder's key (for content you store yourself). */
-  commit(value) { return commit(value, this._commitKey, this._commitKeyId); }
+  /** commit to a value with this recorder's key (for content you store yourself). Normalised with toJsonSafe first. */
+  commit(value) { return commit(toJsonSafe(value), this._commitKey, this._commitKeyId); }
+
+  /**
+   * Submits one signed entry, retrying the SAME entry (same id) on failure. If a retry is refused as a duplicate id, the
+   * earlier attempt reached the ledger, so it counts as success. If every attempt fails, the recorder halts: the server may
+   * or may not hold the entry, and writing the next event into the same seq slot would corrupt the session.
+   */
+  async _submitOnce(entry) {
+    let lastErr;
+    for (let attempt = 0; attempt <= this._retries; attempt++) {
+      try {
+        await this._submit(entry);
+        return;
+      } catch (e) {
+        if (attempt > 0 && isDuplicate(e)) return; // an earlier attempt landed
+        lastErr = e;
+        if (isDefiniteRefusal(e)) throw e; // nothing was stored, so the slot can be reused
+      }
+    }
+    this.halted = lastErr || new Error('submit failed');
+    const e = fail('RECORDER_HALTED', `could not confirm that event seq ${this._seq} reached the ledger; the recorder is halted to keep the session consistent (${lastErr && lastErr.message})`);
+    e.cause = lastErr;
+    throw e;
+  }
 
   /**
    * record(type, fields?, content?) -> Promise<signed entry>
@@ -184,6 +231,7 @@ class AgentRecorder {
    */
   record(type, fields = {}, content = {}) {
     const run = async () => {
+      if (this.halted) throw fail('RECORDER_HALTED', `recorder is halted after an unconfirmed submit: ${this.halted.message}`);
       const data = { v: SCHEMA_VERSION, session: this.session, seq: this._seq, agentId: this.agentId };
       if (this._prev) data.prev = this._prev;
       for (const [k, v] of Object.entries(fields)) if (v !== undefined) data[k] = v;
@@ -193,7 +241,7 @@ class AgentRecorder {
       const entry = signEntry({
         id: nodeCrypto.randomUUID(), ledger: this._ledgerId, actor: this._actor, ts: new Date(this._clock()).toISOString(), type, payload: { enc: false, data },
       }, this._key);
-      await this._submit(entry);
+      await this._submitOnce(entry);
       this._prev = entryHash(entry);
       this._seq += 1;
       return entry;
@@ -205,9 +253,10 @@ class AgentRecorder {
 
   /** Records agent.session_start once (called automatically by the helpers below). */
   async start(extra = {}) {
-    if (this._started) return null;
-    this._started = true;
-    return this.record('agent.session_start', { principal: this.principal, model: this.model, configVersion: this.configVersion, ...extra });
+    if (this._started) return this._started;
+    this._started = this.record('agent.session_start', { principal: this.principal, model: this.model, configVersion: this.configVersion, ...extra });
+    this._started.catch(() => { this._started = false; }); // retried by the next event, so seq 0 is always session_start
+    return this._started;
   }
 
   async end(outcome = 'ok', extra = {}) {
@@ -255,15 +304,25 @@ class AgentRecorder {
           throw fail('TOOL_DENIED', `tool ${name} denied by policy: ${verdict.decision || 'blocked'}`);
         }
       }
+      // From here the tool has run (or failed) for real. A logging failure must never replace the tool's own outcome, or a
+      // caller could retry a payment that already happened. It is kept in logFailures and passed to onLogError instead.
+      const logResult = async (fields, content) => {
+        try {
+          await this.record('agent.tool_result', fields, content);
+        } catch (logErr) {
+          this.logFailures.push(logErr);
+          if (this._onLogError) { try { this._onLogError(logErr, { tool: name, parent: call.id }); } catch { /* ignore */ } }
+        }
+      };
       let result;
       try {
         result = await fn(...args);
       } catch (e) {
         const message = String((e && (e.code || e.name)) || 'Error').slice(0, 128);
-        await this.record('agent.tool_result', { tool: name, outcome: 'error', error: message, parent: call.id }, { output: { error: String(e && e.message) } });
+        await logResult({ tool: name, outcome: 'error', error: message, parent: call.id }, { output: { error: String(e && e.message) } });
         throw e;
       }
-      await this.record('agent.tool_result', { tool: name, outcome: 'ok', parent: call.id }, { output: result === undefined ? null : result });
+      await logResult({ tool: name, outcome: 'ok', parent: call.id }, { output: result });
       return result;
     };
   }
@@ -273,14 +332,29 @@ class AgentRecorder {
 }
 
 /** httpSubmitter(serverUrl) -> async (entry) => response JSON. POSTs to a running `kruger serve` (POST /entries). */
-function httpSubmitter(serverUrl) {
+function httpSubmitter(serverUrl, { timeoutMs = 10000 } = {}) {
   const base = String(serverUrl).replace(/\/+$/, '');
   return async (entry) => {
-    const res = await fetch(`${base}/entries`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry) });
-    const text = await res.text();
+    let res;
+    let text;
+    try {
+      res = await fetch(`${base}/entries`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry), signal: AbortSignal.timeout(timeoutMs) });
+      text = await res.text();
+    } catch (e) {
+      const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+      const err = fail(timedOut ? 'SUBMIT_TIMEOUT' : 'SUBMIT_NETWORK', `could not reach the ledger server: ${e && e.message}`);
+      err.cause = e;
+      throw err;
+    }
     let body;
     try { body = JSON.parse(text); } catch { body = { raw: text }; }
-    if (!res.ok) throw fail('SUBMIT_FAILED', `server refused entry (${res.status}): ${body.error || body.code || text.slice(0, 200)}`);
+    if (!res.ok) {
+      const code = body && body.error && typeof body.error === 'object' ? body.error.code : undefined;
+      const err = fail('SUBMIT_FAILED', `server refused entry (${res.status}): ${code || text.slice(0, 200)}`);
+      err.status = res.status;
+      err.serverCode = code;
+      throw err;
+    }
     return body;
   };
 }
@@ -294,56 +368,82 @@ const CONTROL_MAPPING = Object.freeze([
   { framework: 'EU AI Act', control: 'Article 26(5) and 14 (human oversight)', supports: 'recorded human approvals and overrides, linked to the actions they cover' },
   { framework: 'SOC 2 (2017 TSC)', control: 'CC7.2 and CC7.3 (monitoring and evaluating events)', supports: 'ordered, signed record of the agent actions the recorder captured, with outcomes, policy denials and errors' },
   { framework: 'SOC 2 (2017 TSC)', control: 'CC8.1 (change management)', supports: 'model and configuration version recorded on each session and model call' },
-  { framework: 'ISO/IEC 42001', control: 'Annex A.6.2.8 (event logs)', supports: 'event logging across the agent run, from session start to end' },
+  { framework: 'ISO/IEC 42001', control: 'Annex A.6.2.8 (event logs)', supports: 'event logging across each agent run (session start, actions and outcomes, session end)' },
   { framework: 'NIST SP 800-53', control: 'AU-9 and AU-9(3) (protection of audit information)', supports: 'cryptographic integrity protection: signed entries, Merkle-sealed hash-chained blocks, offline verification' },
 ]);
 
 const HEADER_FIELDS = ['index', 'ts', 'prevHash', 'merkleRoot', 'entryCount', 'hash'];
 
+/** Does a sealed entry match a pack filter? (shared by build and verify, so both select exactly the same entries) */
+function selectable(e, filter, fromMs, toMs) {
+  if (!e || !AGENT_EVENT_TYPES.includes(e.type) || !e.payload || e.payload.enc) return false;
+  const d = e.payload.data;
+  if (!d || typeof d !== 'object') return false;
+  const t = parseTs(e.ts);
+  if (!(t >= fromMs && t <= toMs)) return false;
+  if (filter.session !== undefined && d.session !== filter.session) return false;
+  if (filter.agentId !== undefined && d.agentId !== filter.agentId) return false;
+  return true;
+}
+
+function filterBounds(filter) {
+  const fromMs = filter.from === undefined ? -Infinity : Date.parse(filter.from);
+  const toMs = filter.to === undefined ? Infinity : Date.parse(filter.to);
+  if (Number.isNaN(fromMs) || Number.isNaN(toMs)) throw new TypeError('from/to must be ISO timestamps');
+  return { fromMs, toMs };
+}
+
 /**
- * buildEvidencePack({ blocks, checkpoint?, from?, to?, session?, agentId?, generatedAt? }) -> pack
- * Selects sealed agent entries (optionally by time range, session or agent), and includes for each an inclusion proof,
- * plus the block headers from the oldest selected block up to the checkpoint, so every proof is tied to the checkpoint by
- * the hash chain. checkpoint defaults to the head of `blocks`. Publish or pin that checkpoint independently: a pack is only
- * as trustworthy as the checkpoint you compare it with (see verifyEvidencePack).
+ * buildEvidencePack({ blocks, checkpoint?, from?, to?, session?, agentId?, complete?, generatedAt? }) -> pack
+ * Selects sealed, schema-valid agent entries (optionally by time range, session or agent) and includes an inclusion proof
+ * for each, plus the block headers from the oldest selected block up to the checkpoint, so every proof is tied to the
+ * checkpoint by the hash chain. checkpoint defaults to the head of `blocks`. Entries that look like agent events but fail
+ * the schema are listed in `skipped`, never silently dropped.
+ *
+ * By default a pack proves INCLUSION (these events are on the ledger, unaltered, in this order within each session), not
+ * completeness: whoever builds it could leave events out. With complete: true the pack also carries every entry of every
+ * block up to the checkpoint (non-agent entries too), so the verifier can recompute each block and confirm that no matching
+ * agent event was left out. Use a dedicated ledger for agent events if the other entries must stay private.
  */
-function buildEvidencePack({ blocks, checkpoint, from, to, session, agentId, generatedAt } = {}) {
+function buildEvidencePack({ blocks, checkpoint, from, to, session, agentId, complete = false, generatedAt } = {}) {
   const r = Ledger.validate(blocks);
   if (!r.valid) throw fail('CHAIN_INVALID', `refusing to build a pack from an invalid chain: ${r.errors[0].code}: ${r.errors[0].message}`);
   const ledger = new Ledger({ blocks });
+  if (checkpoint && !(Number.isSafeInteger(checkpoint.index) && checkpoint.index >= 0 && typeof checkpoint.hash === 'string')) throw fail('CHECKPOINT_MALFORMED', 'checkpoint needs an integer index and a hash');
   const cp = checkpoint ? { index: checkpoint.index, hash: checkpoint.hash, ts: checkpoint.ts } : ledger.checkpoint();
   const cpBlock = blocks[cp.index];
   if (!cpBlock || cpBlock.hash !== cp.hash) throw fail('CHECKPOINT_MISMATCH', 'checkpoint does not match this chain');
-  const fromMs = from === undefined ? -Infinity : Date.parse(from);
-  const toMs = to === undefined ? Infinity : Date.parse(to);
-  if (Number.isNaN(fromMs) || Number.isNaN(toMs)) throw new TypeError('from/to must be ISO timestamps');
+  const filter = { from, to, session, agentId };
+  const { fromMs, toMs } = filterBounds(filter);
 
   const items = [];
+  const skipped = [];
   for (const b of blocks.slice(1, cp.index + 1)) {
     for (const e of b.entries) {
-      if (!AGENT_EVENT_TYPES.includes(e.type) || e.payload.enc) continue;
-      const t = parseTs(e.ts);
-      const d = e.payload.data || {};
-      if (t < fromMs || t > toMs) continue;
-      if (session !== undefined && d.session !== session) continue;
-      if (agentId !== undefined && d.agentId !== agentId) continue;
-      items.push({ entry: e, proof: ledger.proof(e.id) });
+      if (!AGENT_EVENT_TYPES.includes(e.type)) continue;
+      const bad = e.payload.enc ? ['encrypted payload'] : validateAgentEvent(e.type, e.payload.data);
+      if (bad.length) { skipped.push({ id: e.id, block: b.index, reason: bad.join('; ').slice(0, 500) }); continue; }
+      if (selectable(e, filter, fromMs, toMs)) items.push({ entry: e, proof: ledger.proof(e.id) });
     }
   }
-  const first = items.length ? Math.min(...items.map((i) => i.proof.header.index)) : cp.index;
+  const first = complete ? 0 : (items.length ? Math.min(...items.map((i) => i.proof.header.index)) : cp.index);
   const headers = blocks.slice(first, cp.index + 1).map((b) => ({ index: b.index, ts: b.ts, prevHash: b.prevHash, merkleRoot: b.merkleRoot, entryCount: b.entries.length, hash: b.hash }));
-  return {
+  const pack = {
     format: PACK_FORMAT,
     version: PACK_VERSION,
     generatedAt: generatedAt || new Date().toISOString(),
     ledger: ledger.id,
     checkpoint: cp,
-    filter: { from, to, session, agentId },
+    filter,
+    complete: !!complete,
     summary: summarize(items.map((i) => i.entry)),
     controls: CONTROL_MAPPING,
     headers,
     items,
+    skipped,
   };
+  if (complete) pack.blocks = blocks.slice(1, cp.index + 1).map((b) => ({ index: b.index, entries: b.entries }));
+  return pack;
 }
 
 function summarize(entries) {
@@ -356,7 +456,7 @@ function summarize(entries) {
   let first = null;
   let last = null;
   for (const e of entries) {
-    const d = e.payload.data;
+    const d = (e && e.payload && e.payload.data && typeof e.payload.data === 'object') ? e.payload.data : {};
     byType[e.type] = (byType[e.type] || 0) + 1;
     sessions.add(d.session);
     agents.add(d.agentId);
@@ -370,11 +470,43 @@ function summarize(entries) {
 }
 
 /**
- * verifyEvidencePack(pack, pinnedCheckpoint?) -> { valid, anchored, errors[], warnings[], summary }
+ * Complete mode: the pack carries every entry of blocks 1..checkpoint and headers from genesis. Recompute every block's
+ * Merkle root from those entries, then require that the items are exactly the entries that match the pack's filter.
+ */
+function checkComplete(pack, headers, byIndex, itemIds, err) {
+  let ok = true;
+  const bad = (code, message) => { ok = false; err(code, message); };
+  if (!headers.length || headers[0].index !== 0 || headers[0].hash !== pack.ledger) { bad('COMPLETE_GENESIS', 'complete pack must start its headers at the genesis block (the ledger id)'); return false; }
+  const full = Array.isArray(pack.blocks) ? pack.blocks : [];
+  const fullByIndex = new Map(full.map((b) => [b && b.index, b]));
+  let filter;
+  let bounds;
+  try { filter = pack.filter && typeof pack.filter === 'object' ? pack.filter : {}; bounds = filterBounds(filter); } catch { bad('COMPLETE_FILTER', 'pack filter is malformed'); return false; }
+  const expected = new Set();
+  for (const h of headers) {
+    if (h.index === 0) continue;
+    const b = fullByIndex.get(h.index);
+    if (!b || !Array.isArray(b.entries)) { bad('COMPLETE_BLOCK_MISSING', `complete pack lacks the entries of block ${h.index}`); continue; }
+    if (b.entries.length !== h.entryCount || merkleRoot(b.entries.map(entryLeaf)) !== h.merkleRoot) { bad('COMPLETE_BLOCK_MISMATCH', `the entries given for block ${h.index} do not match its header`); continue; }
+    for (const e of b.entries) {
+      if (!AGENT_EVENT_TYPES.includes(e.type) || e.payload.enc || validateAgentEvent(e.type, e.payload.data).length) continue;
+      if (selectable(e, filter, bounds.fromMs, bounds.toMs)) expected.add(e.id);
+    }
+  }
+  for (const id of expected) if (!itemIds.has(id)) bad('COMPLETE_MISSING_ITEM', `event ${id} matches the pack filter but is not in the pack`);
+  for (const id of itemIds) if (!expected.has(id)) bad('COMPLETE_EXTRA_ITEM', `event ${id} is in the pack but does not match its filter`);
+  return ok;
+}
+
+/**
+ * verifyEvidencePack(pack, pinnedCheckpoint?) -> { valid, anchored, complete, errors[], warnings[], summary }
  * Offline, no server and no trust in whoever produced the pack. Checks:
  *  - headers hash correctly and chain to each other, ending at pack.checkpoint
  *  - every entry's signature, its ledger id, its agent schema, and that its proof places it in a listed header's block
- *  - sessions: consecutive events link by prev hash (a gap between included events is a warning, a broken link an error)
+ *  - sessions: consecutive events link by prev hash and share one signing key (a gap between included events, or a session
+ *    with no start or end in the pack, is a warning; a broken link, duplicate seq or change of key is an error)
+ *  - complete packs only: every block is recomputed from its entries, and the items must be exactly the matching events
+ * complete is true only for a valid complete pack. Otherwise the pack proves inclusion, not that nothing was left out.
  * anchored is true only when pinnedCheckpoint (obtained independently, e.g. published or timestamped) is exactly the pack's
  * checkpoint (same index and hash). Without it, the pack is only shown to be self-consistent: anyone can fabricate one.
  */
@@ -385,7 +517,7 @@ function verifyEvidencePack(pack, pinnedCheckpoint) {
   try {
     if (!pack || pack.format !== PACK_FORMAT || pack.version !== PACK_VERSION) {
       err('PACK_FORMAT', `not a ${PACK_FORMAT} v${PACK_VERSION}`);
-      return { valid: false, anchored: false, errors, warnings };
+      return { valid: false, anchored: false, complete: false, errors, warnings };
     }
     const cp = pack.checkpoint;
     if (!cp || !Number.isSafeInteger(cp.index) || typeof cp.hash !== 'string' || !HEX64.test(cp.hash)) err('PACK_CHECKPOINT', 'pack checkpoint is malformed');
@@ -428,23 +560,28 @@ function verifyEvidencePack(pack, pinnedCheckpoint) {
       const d = e.payload.data;
       if (d && typeof d.session === 'string') {
         if (!sessions.has(d.session)) sessions.set(d.session, []);
-        sessions.get(d.session).push({ seq: d.seq, prev: d.prev, hash: entryHash(e), actor: e.actor, id: e.id });
+        sessions.get(d.session).push({ seq: d.seq, prev: d.prev, hash: entryHash(e), actor: e.actor, id: e.id, type: e.type });
       }
     }
     for (const [s, evs] of sessions) {
       evs.sort((a, b) => a.seq - b.seq);
       if (evs[0].seq !== 0) warnings.push({ code: 'SESSION_PARTIAL_START', message: `session ${s}: events before seq ${evs[0].seq} are outside this pack` });
+      else if (evs[0].type !== 'agent.session_start') warnings.push({ code: 'SESSION_NO_START', message: `session ${s}: seq 0 is ${evs[0].type}, not agent.session_start` });
+      if (evs[evs.length - 1].type !== 'agent.session_end') warnings.push({ code: 'SESSION_OPEN', message: `session ${s}: no agent.session_end in this pack (still running, cut off, or later events left out)` });
       for (let i = 1; i < evs.length; i++) {
         const a = evs[i - 1];
         const b = evs[i];
         if (b.seq === a.seq) err('SESSION_DUPLICATE_SEQ', `session ${s}: two events with seq ${b.seq}`);
         else if (b.seq !== a.seq + 1) warnings.push({ code: 'SESSION_GAP', message: `session ${s}: seq ${a.seq + 1}..${b.seq - 1} are not in this pack` });
         else if (b.prev !== a.hash) err('SESSION_CHAIN', `session ${s}: seq ${b.seq} does not link to seq ${a.seq}`);
-        if (b.actor !== a.actor) warnings.push({ code: 'SESSION_ACTOR_CHANGE', message: `session ${s}: signing key changed at seq ${b.seq}` });
+        if (b.actor !== a.actor) err('SESSION_ACTOR_CHANGE', `session ${s}: seq ${b.seq} is signed by a different key than seq ${a.seq}`);
       }
     }
     const recomputed = summarize(items.filter((it) => it && it.entry && it.entry.payload && !it.entry.payload.enc).map((it) => it.entry));
     if (canonicalize(recomputed) !== canonicalize(pack.summary || null)) warnings.push({ code: 'SUMMARY_MISMATCH', message: 'the pack summary does not match its entries; use the recomputed summary' });
+
+    let complete = false;
+    if (pack.complete === true) complete = checkComplete(pack, headers, byIndex, ids, err);
 
     let anchored = false;
     if (pinnedCheckpoint) {
@@ -452,10 +589,12 @@ function verifyEvidencePack(pack, pinnedCheckpoint) {
       else if (cp && pinnedCheckpoint.index === cp.index && pinnedCheckpoint.hash === cp.hash) anchored = true;
       else err('PIN_MISMATCH', 'pinned checkpoint is not the checkpoint this pack is anchored to');
     }
-    return { valid: errors.length === 0, anchored: errors.length === 0 && anchored, errors, warnings, summary: recomputed };
+    if (Array.isArray(pack.skipped) && pack.skipped.length) warnings.push({ code: 'SKIPPED_ENTRIES', message: `${pack.skipped.length} agent entr${pack.skipped.length === 1 ? 'y was' : 'ies were'} left out because they fail the agent schema` });
+    const valid = errors.length === 0;
+    return { valid, anchored: valid && anchored, complete: valid && complete, errors, warnings, summary: recomputed };
   } catch (e) {
     err('VERIFY_FAILED', `verification failed: ${e && e.message}`);
-    return { valid: false, anchored: false, errors, warnings };
+    return { valid: false, anchored: false, complete: false, errors, warnings };
   }
 }
 
@@ -470,6 +609,8 @@ function renderPackReport(pack, result) {
     `- Generated: ${pack.generatedAt}`,
     `- Period: ${s.firstEvent || 'n/a'} to ${s.lastEvent || 'n/a'}`,
     `- Verification: ${result.valid ? 'valid' : 'INVALID'}; ${result.anchored ? 'anchored to the pinned checkpoint' : 'NOT anchored (compare with a checkpoint you obtained independently)'}`,
+    `- Filter: ${Object.entries(pack.filter || {}).filter(([, v]) => v !== undefined).map(([k, v]) => `${k} ${v}`).join(', ') || 'none (all agent events up to the checkpoint)'}`,
+    `- Completeness: ${result.complete ? 'checked: every matching agent event up to the checkpoint is in this pack' : 'NOT checked: this pack proves the listed events are genuine and unaltered, not that none were left out (build it with --complete to check)'}`,
     '',
     '## Activity',
     '',

@@ -1,7 +1,8 @@
 # Tallyseal for AI agents
 
 Record every action an AI agent takes as a signed, tamper-evident ledger entry, keep private content off the ledger, and
-hand an auditor an evidence pack they can verify offline without trusting you or the server.
+hand an auditor an evidence pack they can verify offline without trusting you or the server for what the pack contains.
+A normal pack proves its events are genuine, unaltered and in order; a `--complete` pack also proves none were left out.
 
 ```sh
 node examples/agent-demo.js        # in-process demo: record, seal, export, verify, catch edits
@@ -19,7 +20,7 @@ const rec = new AgentRecorder({
   agentId: 'support-bot',
   commitKey, commitKeyId: 'tenant-acme-2026',        // 32+ byte key that never leaves you
   model: { provider: 'example', name: 'example-model', version: '2026-12' },
-  principal: 'customer:4821', configVersion: 'prompt-v12',
+  principal: 'acct_7f3a', configVersion: 'prompt-v12',   // opaque id, not a name or email (plaintext, see below)
 });
 
 const refund = rec.wrapTool('billing.refund', doRefund, {
@@ -48,19 +49,39 @@ salt and the canonical JSON of the value. Keep the content in your own systems i
 - Without the key, a commitment reveals nothing, and the salt stops equal values being linked across entries.
 - Destroy the key to crypto-shred a tenant's content: the commitments become meaningless, and the chain still verifies.
   This follows the approach in EDPB Guidelines 02/2025 on blockchains (a plain hash of personal data is still personal data).
+- **Only `input`, `output` and `params` are protected this way.** `principal`, `approver`, `target`, `decision`, `error`
+  and `meta` are stored in plaintext and are permanent. Put opaque ids there (`acct_7f3a`, `reviewer_12`), never names,
+  emails or other personal data, because destroying the key does not erase them.
+
+## Reliability
+
+- Events are signed and submitted strictly in order. A refused event (bad schema, 4xx) does not use up a `seq`.
+- If a submit fails in a way that leaves the outcome unknown (timeout, network error, 5xx), the recorder retries the
+  same signed entry and treats a "duplicate id" answer as success. If it still cannot confirm, it **halts**
+  (`rec.halted`, error `RECORDER_HALTED`) rather than risk two events with the same `seq`. Start a new recorder (new
+  session) to continue.
+- `wrapTool` never throws because logging failed after the tool already ran: the tool's own result or error is returned,
+  and the logging failure goes to `rec.logFailures` and the `onLogError` callback. This keeps a caller from retrying a
+  payment that already happened.
 
 ## Evidence packs
 
 ```sh
 kruger checkpoint --data-dir ./data --out checkpoint.json      # publish this somewhere you do not control
-kruger agent-pack --data-dir ./data --out pack.json --from 2026-12-01T00:00:00Z --report report.md
-kruger verify-pack --pack pack.json --checkpoint checkpoint.json   # exit 0 only if valid AND anchored
+kruger agent-pack --data-dir ./data --out pack.json --from 2026-12-01T00:00:00Z --complete --report report.md
+kruger verify-pack --pack pack.json --checkpoint checkpoint.json --strict   # exit 0 only if valid, anchored, complete, no warnings
 ```
 
 A pack holds the selected agent entries, an inclusion proof for each, the block headers from the oldest selected block up
 to the checkpoint, a summary and a control mapping. `verify-pack` checks header hashes and links, every signature, schema
-and proof, and each session's `seq`/`prev` chain. A gap inside a session (for example, a filtered or hidden event) is a
-warning; a broken link or duplicate `seq` is an error.
+and proof, and each session's `seq`/`prev` chain. A gap inside a session, or a session with no start or end in the pack,
+is a warning; a broken link, a duplicate `seq` or a change of signing key inside a session is an error.
+
+**Inclusion versus completeness.** By default a pack shows that the events in it are genuine; whoever built it could
+still have left events out (a whole session, or the last events of one). With `--complete`, the pack also carries every
+entry of every block up to the checkpoint, the verifier recomputes each block, and the items must be exactly the agent
+events that match the pack's filter. That exposes the other entries on the ledger, so keep agent events on a ledger of
+their own if the rest must stay private. Agent entries that fail the schema are listed in `skipped`, never dropped silently.
 
 The control mapping says which controls the evidence **can support** (EU AI Act Articles 12, 19, 26; SOC 2 CC7.2, CC7.3,
 CC8.1; ISO/IEC 42001 A.6.2.8; NIST SP 800-53 AU-9). It is evidence, not certification. Do not describe it as making
@@ -68,6 +89,7 @@ anyone compliant.
 
 ## What this does not guarantee
 
+- **Completeness only within the ledger.** Even a complete pack can only show what reached the ledger.
 - **It records what the agent code sends it.** A buggy or compromised agent can skip calling the recorder. Wrap tools at
   the layer the agent cannot bypass (a tool gateway or MCP proxy) when that matters.
 - **Approvals are signed by the agent's key in this version.** An `agent.approval` entry records who the agent says

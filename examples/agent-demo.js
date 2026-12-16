@@ -16,7 +16,7 @@ async function main() {
   const commitKey = randomBytes(32); // per-tenant key for commitments; destroy it to crypto-shred that tenant's content
 
   const rec = new AgentRecorder({
-    ledger, privateKey: agentKey.privateKey, agentId: 'support-bot', principal: 'customer:4821', commitKey, commitKeyId: 'tenant-acme-2026',
+    ledger, privateKey: agentKey.privateKey, agentId: 'support-bot', principal: 'acct_7f3a', commitKey, commitKeyId: 'tenant-acme-2026',
     model: { provider: 'example', name: 'example-model', version: '2026-12' }, configVersion: 'prompt-v12',
   });
 
@@ -36,9 +36,9 @@ async function main() {
   show('events on the ledger', ledger.blocks[1].entries.map((e) => e.type));
   show('raw customer name on ledger?', JSON.stringify(ledger.blocks).includes('Dana'));
 
-  const pack = buildEvidencePack({ blocks: ledger.blocks });
+  const pack = buildEvidencePack({ blocks: ledger.blocks, complete: true });
   const result = verifyEvidencePack(pack, checkpoint);
-  show('pack valid and anchored', { valid: result.valid, anchored: result.anchored });
+  show('pack valid, anchored and complete', { valid: result.valid, anchored: result.anchored, complete: result.complete });
   console.log(`\n${renderPackReport(pack, result)}`);
 
   // You kept the lookup result in your own system; prove it is exactly what the agent saw.
@@ -53,7 +53,7 @@ async function main() {
   // Someone quietly drops the policy denial from the pack: the session gap is reported.
   const dropped = JSON.parse(JSON.stringify(pack));
   dropped.items = dropped.items.filter((i) => i.entry.type !== 'agent.policy_decision');
-  show('pack with a hidden event', verifyEvidencePack(dropped, checkpoint).warnings.map((w) => w.code));
+  show('pack with a hidden event', verifyEvidencePack(dropped, checkpoint).errors.map((e) => e.code));
 }
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });

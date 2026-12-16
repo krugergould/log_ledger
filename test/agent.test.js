@@ -226,3 +226,120 @@ test('end to end: recorder posts to a real server, then the CLI exports and veri
   assert.match(fs.readFileSync(path.join(dir, 'report.md'), 'utf8'), /Controls this evidence can support/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('review fix: a pack that leaves out events is caught in complete mode, and flagged otherwise', async () => {
+  const { ledger, rec } = setup();
+  await runAgent(rec);
+  ledger.seal();
+  const pinned = ledger.checkpoint();
+  const partial = buildEvidencePack({ blocks: clone(ledger.blocks) });
+  partial.items = partial.items.slice(0, 3); // drop the denial, the approval and the end
+  partial.summary = require('../src/agent')._internal.summarize(partial.items.map((i) => i.entry));
+  const p = verifyEvidencePack(partial, pinned);
+  assert.ok(p.valid && !p.complete, 'an inclusion-only pack cannot claim completeness');
+  assert.ok(wcodes(p).includes('SESSION_OPEN'));
+
+  const full = buildEvidencePack({ blocks: clone(ledger.blocks), complete: true });
+  const ok = verifyEvidencePack(full, pinned);
+  assert.ok(ok.valid && ok.anchored && ok.complete, JSON.stringify(ok.errors));
+  const cut = clone(full);
+  cut.items = cut.items.slice(0, 3);
+  cut.summary = require('../src/agent')._internal.summarize(cut.items.map((i) => i.entry));
+  const c = verifyEvidencePack(cut, pinned);
+  assert.ok(!c.valid && !c.complete);
+  assert.ok(codes(c).includes('COMPLETE_MISSING_ITEM'));
+  const forgedBlock = clone(full);
+  forgedBlock.blocks[0].entries.pop();
+  assert.ok(codes(verifyEvidencePack(forgedBlock, pinned)).includes('COMPLETE_BLOCK_MISMATCH'));
+  const sessionOnly = buildEvidencePack({ blocks: clone(ledger.blocks), complete: true, session: 'nope' });
+  assert.ok(verifyEvidencePack(sessionOnly, pinned).complete, 'a filter that matches nothing is complete with no items');
+});
+
+test('review fix: malformed agent entries are skipped and reported, not fatal', async () => {
+  const { ledger, rec, kp } = setup();
+  await rec.end();
+  for (const data of [{ junk: 1 }, null]) {
+    ledger.append(signEntry({ id: `bad-${data ? 'junk' : 'null'}`, ledger: ledger.id, actor: kp.publicKey, ts: new Date().toISOString(), type: 'agent.tool_call', payload: { enc: false, data } }, kp.privateKey));
+  }
+  ledger.seal();
+  const pack = buildEvidencePack({ blocks: clone(ledger.blocks), complete: true });
+  assert.strictEqual(pack.items.length, 2);
+  assert.strictEqual(pack.skipped.length, 2);
+  const r = verifyEvidencePack(pack, ledger.checkpoint());
+  assert.ok(r.valid && r.complete, JSON.stringify(r.errors));
+  assert.ok(wcodes(r).includes('SKIPPED_ENTRIES'));
+  assert.throws(() => buildEvidencePack({ blocks: clone(ledger.blocks), checkpoint: { index: '1', hash: ledger.head.hash } }), (e) => e.code === 'CHECKPOINT_MALFORMED');
+});
+
+test('review fix: wrapTool never throws after the tool ran, even for odd results or a failed log', async () => {
+  const { ledger, rec } = setup();
+  let calls = 0;
+  const odd = rec.wrapTool('odd', async () => { calls++; return { note: undefined, at: new Date(0), n: 10n }; });
+  const r = await odd();
+  assert.strictEqual(calls, 1);
+  assert.strictEqual(r.n, 10n);
+  assert.strictEqual(ledger.pending.at(-1).payload.data.outcome, 'ok');
+
+  const failures = [];
+  let sub = 0;
+  const kp = generateKeyPair();
+  const l2 = new Ledger();
+  const flaky = new AgentRecorder({
+    submit: async (e) => { sub++; if (e.type === 'agent.tool_result') { const x = new Error('bad'); x.status = 400; throw x; } return l2.append(e); },
+    ledgerId: l2.id, privateKey: kp.privateKey, agentId: 'a', commitKey: randomBytes(32), onLogError: (e) => failures.push(e),
+  });
+  let ran = 0;
+  const pay = flaky.wrapTool('pay', async () => { ran++; return { paid: true }; });
+  assert.deepStrictEqual(await pay(5), { paid: true }, 'the tool outcome is returned');
+  assert.strictEqual(ran, 1);
+  assert.strictEqual(failures.length, 1);
+  assert.strictEqual(flaky.logFailures.length, 1);
+});
+
+test('review fix: an unconfirmed submit halts the recorder instead of reusing the seq slot', async () => {
+  const ledger = new Ledger();
+  const kp = generateKeyPair();
+  let n = 0;
+  const rec = new AgentRecorder({
+    // stores the entry, then loses the answer: a timeout from the client's point of view
+    submit: async (e) => { n++; if (e.type === 'agent.model_call' && n < 10) { if (n === 2) ledger.append(e); const x = new Error('timeout'); x.code = 'SUBMIT_TIMEOUT'; throw x; } return ledger.append(e); },
+    ledger: undefined, ledgerId: ledger.id, privateKey: kp.privateKey, agentId: 'a', commitKey: randomBytes(32), model: { provider: 'p', name: 'm' }, retries: 0,
+  });
+  await rec.start();
+  await assert.rejects(rec.modelCall({ prompt: 'x', response: 'y' }), (e) => e.code === 'RECORDER_HALTED');
+  await assert.rejects(rec.end(), (e) => e.code === 'RECORDER_HALTED');
+  const seqs = ledger.pending.map((e) => e.payload.data.seq);
+  assert.deepStrictEqual(seqs, [0, 1], 'no second event took seq 1');
+
+  // with retries, a retry that is refused as a duplicate counts as success
+  const l3 = new Ledger();
+  let tries = 0;
+  const rec3 = new AgentRecorder({
+    submit: async (e) => { tries++; if (tries === 2) { l3.append(e); const x = new Error('lost'); x.code = 'SUBMIT_NETWORK'; throw x; } return l3.append(e); },
+    ledgerId: l3.id, privateKey: kp.privateKey, agentId: 'a', commitKey: randomBytes(32),
+  });
+  await rec3.start();
+  await rec3.end();
+  assert.deepStrictEqual(l3.pending.map((e) => e.payload.data.seq), [0, 1]);
+});
+
+test('review fix: a failed session_start is retried so seq 0 is always the start; a second key in a session is an error', async () => {
+  const ledger = new Ledger();
+  const kp = generateKeyPair();
+  let first = true;
+  const rec = new AgentRecorder({
+    submit: async (e) => { if (first) { first = false; const x = new Error('refused'); x.status = 400; throw x; } return ledger.append(e); },
+    ledgerId: ledger.id, privateKey: kp.privateKey, agentId: 'a', session: 's1', commitKey: randomBytes(32),
+  });
+  await assert.rejects(rec.start());
+  await rec.end();
+  assert.deepStrictEqual(ledger.pending.map((e) => [e.type, e.payload.data.seq]), [['agent.session_start', 0], ['agent.session_end', 1]]);
+
+  // another allowlisted key appends to the same session with a correct prev link
+  const intruder = generateKeyPair();
+  const prev = require('../src/crypto').entryHash(ledger.pending.at(-1));
+  ledger.append(signEntry({ id: 'intrude', ledger: ledger.id, actor: intruder.publicKey, ts: new Date().toISOString(), type: 'agent.approval', payload: { enc: false, data: { v: 1, session: 's1', seq: 2, agentId: 'a', prev, approver: 'human:fake', outcome: 'approved' } } }, intruder.privateKey));
+  ledger.seal();
+  const r = verifyEvidencePack(buildEvidencePack({ blocks: clone(ledger.blocks) }), ledger.checkpoint());
+  assert.ok(codes(r).includes('SESSION_ACTOR_CHANGE'));
+});

@@ -558,25 +558,28 @@ function cmdAgentPack(o) {
   const checkpoint = o.checkpoint !== undefined ? readCheckpointFile(o.checkpoint) : undefined;
   let pack;
   try {
-    pack = agent.buildEvidencePack({ blocks, checkpoint, from: o.from, to: o.to, session: o.session, agentId: o.agent });
+    pack = agent.buildEvidencePack({ blocks, checkpoint, from: o.from, to: o.to, session: o.session, agentId: o.agent, complete: !!o.complete });
   } catch (e) {
     throw new CliError(e.message);
   }
   writeJsonFile(outFile, pack, { force: !!o.force });
   if (o.report !== undefined) writeNewFile(o.report, agent.renderPackReport(pack, agent.verifyEvidencePack(pack)), { force: !!o.force });
-  out({ ok: true, out: outFile, report: o.report, checkpoint: pack.checkpoint, ledger: pack.ledger, summary: pack.summary });
+  out({ ok: true, out: outFile, report: o.report, checkpoint: pack.checkpoint, ledger: pack.ledger, complete: pack.complete, skipped: pack.skipped.length, summary: pack.summary });
 }
 
 function cmdVerifyPack(o) {
   const pack = readJsonFile(need(o, 'pack', 'verify-pack'), 'pack');
   const pinned = o.checkpoint !== undefined ? readCheckpointFile(o.checkpoint) : undefined;
   const r = agent.verifyEvidencePack(pack, pinned);
-  const result = { valid: r.valid, anchored: r.anchored, errors: r.errors, warnings: r.warnings, summary: r.summary };
+  const result = { valid: r.valid, anchored: r.anchored, complete: r.complete, errors: r.errors, warnings: r.warnings, summary: r.summary };
   if (!pinned) result.note = 'anchored: false. Without --checkpoint this only shows the pack is self-consistent; anyone can build one. Compare it with a checkpoint you obtained independently.';
   if (o.report !== undefined) writeNewFile(o.report, agent.renderPackReport(pack, r), { force: !!o.force });
   out(result);
   if (!r.valid || (pinned && !r.anchored)) {
     process.stderr.write(`kruger: evidence pack ${r.valid ? 'NOT ANCHORED' : 'INVALID'} (${r.errors.map((e) => e.code).join(', ')})\n`);
+    process.exitCode = 2;
+  } else if (o.strict && (r.warnings.length || !r.complete)) {
+    process.stderr.write(`kruger: --strict: ${r.complete ? '' : 'pack is not complete; '}${r.warnings.map((w) => w.code).join(', ')}\n`);
     process.exitCode = 2;
   } else if (!pinned) {
     process.stderr.write('kruger: evidence pack is self-consistent but NOT anchored (no --checkpoint given)\n');
@@ -706,10 +709,10 @@ const COMMANDS = {
   },
   'agent-pack': {
     summary: 'offline: export an evidence pack of AI agent actions (entries, proofs, header chain, control mapping)',
-    usage: 'kruger agent-pack --data-dir <dir> --out <file> [--checkpoint <file>] [--from <iso>] [--to <iso>] [--session <id>] [--agent <id>] [--report <file.md>] [--force]',
+    usage: 'kruger agent-pack --data-dir <dir> --out <file> [--checkpoint <file>] [--from <iso>] [--to <iso>] [--session <id>] [--agent <id>] [--complete] [--report <file.md>] [--force]',
     options: {
       'data-dir': { type: 'string' }, out: { type: 'string' }, checkpoint: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
-      session: { type: 'string' }, agent: { type: 'string' }, report: { type: 'string' }, force: { type: 'boolean' },
+      session: { type: 'string' }, agent: { type: 'string' }, complete: { type: 'boolean' }, report: { type: 'string' }, force: { type: 'boolean' },
     },
     help: [
       '  --data-dir <dir>     directory containing blocks.jsonl (the chain must validate)',
@@ -717,6 +720,8 @@ const COMMANDS = {
       '  --checkpoint <file>  anchor the pack to this checkpoint (default: the current head). Publish it somewhere independent.',
       '  --from / --to <iso>  only events with ts in this range',
       '  --session <id>       only one agent session;  --agent <id>  only one agent',
+      '  --complete           also include every entry of every block (non-agent ones too) so the verifier can confirm',
+      '                       no matching agent event was left out. Without it a pack proves inclusion, not completeness.',
       '  --report <file.md>   also write a short human-readable report',
       '',
       'Only sealed, plaintext agent.* entries are exported. Content is never in the pack: entries carry keyed commitments only.',
@@ -725,11 +730,12 @@ const COMMANDS = {
   },
   'verify-pack': {
     summary: 'offline: verify an agent evidence pack, optionally against a pinned checkpoint',
-    usage: 'kruger verify-pack --pack <file> [--checkpoint <file>] [--report <file.md>] [--force]',
-    options: { pack: { type: 'string' }, checkpoint: { type: 'string' }, report: { type: 'string' }, force: { type: 'boolean' } },
+    usage: 'kruger verify-pack --pack <file> [--checkpoint <file>] [--strict] [--report <file.md>] [--force]',
+    options: { pack: { type: 'string' }, checkpoint: { type: 'string' }, strict: { type: 'boolean' }, report: { type: 'string' }, force: { type: 'boolean' } },
     help: [
       '  --pack <file>        evidence pack from `kruger agent-pack`',
       '  --checkpoint <file>  checkpoint you obtained independently; the pack must be anchored to exactly that block',
+      '  --strict             also exit 2 when the pack is not complete or has any warning (gaps, open sessions, ...)',
       '  --report <file.md>   also write a short human-readable report',
       '',
       'Checks header hashes and links, every entry signature and schema, every inclusion proof, and the order of each session.',

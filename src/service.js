@@ -58,7 +58,7 @@ function openService({ dataDir, config = {} } = {}) {
     const recovery = { replayed: 0, alreadySealed: 0, quarantined: [], truncatedTail: false, anomalyStateReset: false };
     const pending = store.loadPending();
     recovery.truncatedTail = pending.truncatedTail;
-    if (pending.truncatedTail) log('kruger: pending.wal ended in a truncated line (crash during append); the partial entry was dropped');
+    if (pending.truncatedTail) log('clearstamp: pending.wal ended in a truncated line (crash during append); the partial entry was dropped');
     const sealed = new Map();
     for (const b of ledger.blocks) for (const en of b.entries) sealed.set(en.id, entryHash(en));
     let dropped = false;
@@ -86,7 +86,7 @@ function openService({ dataDir, config = {} } = {}) {
         const shownId = typeof en.id === 'string' ? en.id.slice(0, 128) : null;
         recovery.quarantined.push({ id: shownId, reason });
         dropped = true;
-        log(`kruger: quarantined pending entry ${shownId}: ${reason} (see pending.rejected)`);
+        log(`clearstamp: quarantined pending entry ${shownId}: ${reason} (see pending.rejected)`);
       }
     }
     if (dropped) store.rewritePending(ledger.pending.map((e) => structuredClone(e)));
@@ -97,7 +97,7 @@ function openService({ dataDir, config = {} } = {}) {
       if (snap) detector.restore(snap);
     } catch (e) {
       recovery.anomalyStateReset = true;
-      log(`kruger: anomaly.json unusable (${e.message}); starting the detector fresh`);
+      log(`clearstamp: anomaly.json unusable (${e.message}); starting the detector fresh`);
       detector.restore({ v: 1, actors: [] });
     }
     const anomalyLog = new AnomalyLog(cfg.anomalyLogSize);
@@ -105,12 +105,12 @@ function openService({ dataDir, config = {} } = {}) {
     server = createServer({ ledger, store, detector, anomalyLog, config: cfg });
 
     const saveDetector = () => {
-      try { store.saveAnomalyState(detector.snapshot()); } catch (e) { log(`kruger: could not save anomaly state: ${e.message}`); }
+      try { store.saveAnomalyState(detector.snapshot()); } catch (e) { log(`clearstamp: could not save anomaly state: ${e.message}`); }
     };
     const every = (ms, fn) => { const t = setInterval(fn, ms); t.unref(); timers.push(t); };
     if (cfg.autoSealMs > 0) {
       every(cfg.autoSealMs, () => {
-        try { sealAndPersist(ledger, store); } catch (e) { log(`kruger: auto-seal failed: ${e.message}`); }
+        try { sealAndPersist(ledger, store); } catch (e) { log(`clearstamp: auto-seal failed: ${e.message}`); }
       });
     }
     every(cfg.anomalySaveMs > 0 ? cfg.anomalySaveMs : 30000, saveDetector);

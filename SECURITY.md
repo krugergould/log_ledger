@@ -2,8 +2,8 @@
 
 ## What the ledger guarantees
 
-Given a checkpoint (block index and head hash) obtained from a source you trust, `kruger verify --checkpoint`
-detects the attacks below, and `kruger verify-proof --checkpoint` anchors a single inclusion proof to the checkpointed
+Given a checkpoint (block index and head hash) obtained from a source you trust, `clearstamp verify --checkpoint`
+detects the attacks below, and `clearstamp verify-proof --checkpoint` anchors a single inclusion proof to the checkpointed
 block. Read the next section before relying on proofs.
 
 | Attack | How it is detected |
@@ -20,13 +20,13 @@ block. Read the next section before relying on proofs.
 
 ### What a proof shows (and what it does not)
 
-- `Ledger.verifyProof` / `kruger verify-proof` **without** a checkpoint proves only internal consistency: the entry is
+- `Ledger.verifyProof` / `clearstamp verify-proof` **without** a checkpoint proves only internal consistency: the entry is
   committed to the Merkle root in the proof's own block header. Anyone can fabricate such a proof for a block that never
   existed, so it carries no trust by itself (the CLI prints `"anchored": false`).
 - A proof is **anchored** only by a checkpoint of that exact block (same index and hash):
-  `verifyProofAgainstCheckpoint` / `kruger verify-proof --checkpoint` returns exit 0 only when the proof is valid and
+  `verifyProofAgainstCheckpoint` / `clearstamp verify-proof --checkpoint` returns exit 0 only when the proof is valid and
   anchored, and exit 2 otherwise.
-- To cover older blocks, pin a recent checkpoint and validate the chain (`kruger verify --checkpoint`): the hash chain
+- To cover older blocks, pin a recent checkpoint and validate the chain (`clearstamp verify --checkpoint`): the hash chain
   binds every older block to that checkpoint, so a proof whose block hash appears in the validated chain is anchored.
 
 ### Ledger identity
@@ -47,8 +47,8 @@ acknowledged.
 #### Recovering from a corrupt chain
 
 1. Stop the server and keep a copy of the whole data directory as evidence. Do not edit the original.
-2. Run `kruger verify --data-dir <copy>` to see which block and error code is the first failure.
-3. Restore `blocks.jsonl` from the most recent backup. Check it with `kruger verify --data-dir <restored> --checkpoint <your latest published checkpoint>`.
+2. Run `clearstamp verify --data-dir <copy>` to see which block and error code is the first failure.
+3. Restore `blocks.jsonl` from the most recent backup. Check it with `clearstamp verify --data-dir <restored> --checkpoint <your latest published checkpoint>`.
    A restore older than your checkpoint fails with `CHECKPOINT_TRUNCATED`; use a newer backup.
 4. Only if no good backup exists and the damage is limited to a torn final line (crash during write), an operator may
    truncate `blocks.jsonl` after the last good block. That loses every later block, and any pinned checkpoint at or past
@@ -71,7 +71,7 @@ acknowledged.
   silently alter sealed history that is anchored in a published checkpoint.
 - **Denial of service and availability.** Rate limits, a body-size cap and `--max-store-bytes` exist, but this is not
   hardened against determined floods. Put it behind a reverse proxy. With **no allowlist, anyone can fill the disk** by
-  appending entries under fresh keys, which is why `kruger serve` refuses to start without `--allow` /
+  appending entries under fresh keys, which is why `clearstamp serve` refuses to start without `--allow` /
   `KRUGER_ALLOWED_ACTORS` unless you pass `--open-registration` explicitly.
 - **Rate limiting behind proxies.** Per-IP limits use the socket address. Behind a reverse proxy all clients share the
   proxy's address and one budget. `--trust-proxy` makes the server use the forwarded client address instead; enable it
@@ -118,15 +118,15 @@ disrupted by flooding it with fresh actor ids.
 A checkpoint is `{ index, hash, ts }`. It is only worth something if kept where the operator cannot change it. Options,
 from simple to strong:
 
-1. **Signed git tag, daily:** `kruger checkpoint --server $URL --out cp.json`, commit it to a repository the operator
+1. **Signed git tag, daily:** `clearstamp checkpoint --server $URL --out cp.json`, commit it to a repository the operator
    cannot force-push to, and `git tag -s checkpoint-$(date -u +%F) -m "$(cat cp.json)"`. Push the tag.
 2. **Public timestamping service** such as OpenTimestamps: stamp the file `cp.json` (or just the `hash`). You get an
    independently verifiable "existed no later than" proof.
 3. **Public chain or transparency log:** publish the `hash` in a transaction or log entry.
 4. **Out-of-band copies:** email it to auditors, print it in a report, post it to a channel the operator cannot edit.
 
-A checkpoint from `GET /checkpoint` also carries the `ledger` id; `kruger verify` rejects a checkpoint of a different ledger.
-Verify against the **latest** checkpoint you hold, offline, with `kruger verify --data-dir <copy> --checkpoint cp.json`
+A checkpoint from `GET /checkpoint` also carries the `ledger` id; `clearstamp verify` rejects a checkpoint of a different ledger.
+Verify against the **latest** checkpoint you hold, offline, with `clearstamp verify --data-dir <copy> --checkpoint cp.json`
 (or run the server with `--pin cp.json` so it refuses to start on a history that contradicts it). Anchor at least as
 often as the amount of history you are unwilling to lose silently. Keep several, older ones as well: any single
 checkpoint covers everything up to its block through the hash chain, but an inclusion proof is anchored directly only

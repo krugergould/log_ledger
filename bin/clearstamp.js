@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * kruger: command line interface for the kruger-chain tamper-evident audit ledger.
+ * clearstamp: command line interface for the clearstamp tamper-evident audit ledger.
  * Zero dependencies. All commands print machine-readable JSON to stdout on success and a
  * plain message to stderr (non-zero exit) on failure. Secrets (passphrases, admin token,
  * encryption keys) are never accepted on the command line and never printed.
  *
- * Exit codes: 0 ok | 1 error or bad usage | 2 verification failed (verify, verify-proof)
+ * Exit codes: 0 ok | 1 error or bad usage | 2 verification failed (verify, verify-proof, verify-pack, verify-timestamp)
  */
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,6 +15,8 @@ const { parseArgs } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const { Ledger } = require('../src/ledger');
 const kcrypto = require('../src/crypto');
+const agent = require('../src/agent');
+const timestamp = require('../src/timestamp');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HTTP_TIMEOUT_MS = 15000;
@@ -33,7 +35,7 @@ function out(obj) {
 }
 
 function warn(msg) {
-  process.stderr.write(`kruger: warning: ${msg}\n`);
+  process.stderr.write(`clearstamp: warning: ${msg}\n`);
 }
 
 /**
@@ -89,7 +91,7 @@ function readJsonFile(file, label) {
 }
 
 function need(opts, name, cmd) {
-  if (opts[name] === undefined) throw new CliError(`${cmd}: missing required option --${name} (see: kruger ${cmd} --help)`);
+  if (opts[name] === undefined) throw new CliError(`${cmd}: missing required option --${name} (see: clearstamp ${cmd} --help)`);
   return opts[name];
 }
 
@@ -249,7 +251,7 @@ async function cmdKeygen(o) {
   const kp = kcrypto.generateKeyPair();
   // saveKeystore writes with a plain writeFileSync (follows symlinks), so build the keystore in a private temp dir and then
   // create the real file with writeNewFile (O_NOFOLLOW, O_EXCL unless --force, mode 0600).
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-ks-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-ks-'));
   try {
     const tmpFile = path.join(tmpDir, 'ks');
     kcrypto.saveKeystore(tmpFile, kp.privateKey, passphrase);
@@ -272,7 +274,7 @@ async function cmdAppend(o) {
   if (o['key-id'] !== undefined && o['encrypt-key-file'] === undefined) throw new CliError('--key-id requires --encrypt-key-file');
   if (o.ledger !== undefined && !HEX64.test(o.ledger)) throw new CliError('--ledger must be a 64-character lowercase hex ledger id');
   if (o.ledger === undefined && o.server === undefined) {
-    throw new CliError('append: the ledger id is required: pass --ledger <64-hex id> (the genesis block hash; get it from `kruger checkpoint --server <url>`) or use --server to fetch it');
+    throw new CliError('append: the ledger id is required: pass --ledger <64-hex id> (the genesis block hash; get it from `clearstamp checkpoint --server <url>`) or use --server to fetch it');
   }
 
   let data;
@@ -419,7 +421,7 @@ async function cmdServe(o) {
     try {
       await svc.close();
     } catch (e) {
-      process.stderr.write(`kruger: error during shutdown: ${e.message}\n`);
+      process.stderr.write(`clearstamp: error during shutdown: ${e.message}\n`);
       process.exit(1);
     }
     process.exit(0);
@@ -458,7 +460,7 @@ function cmdVerify(o) {
     errors: result.errors,
   });
   if (!result.valid) {
-    process.stderr.write(`kruger: chain INVALID (${result.errors.length} error(s))\n`);
+    process.stderr.write(`clearstamp: chain INVALID (${result.errors.length} error(s))\n`);
     process.exitCode = 2;
   }
 }
@@ -482,7 +484,7 @@ function cmdVerifyProof(o) {
     const r = Ledger.verifyProofAgainstCheckpoint(p, readCheckpointFile(o.checkpoint));
     result = { valid: r.valid, anchored: r.anchored, blockIndex, blockHash: p && p.blockHash, errors: r.errors };
     if (r.valid && !r.anchored) {
-      result.note = 'proof is internally consistent but NOT anchored: the pinned checkpoint is not this proof\'s block. Use a checkpoint of this exact block, or pin a later checkpoint and run `kruger verify --checkpoint` on the chain.';
+      result.note = 'proof is internally consistent but NOT anchored: the pinned checkpoint is not this proof\'s block. Use a checkpoint of this exact block, or pin a later checkpoint and run `clearstamp verify --checkpoint` on the chain.';
     }
   } else {
     const valid = Ledger.verifyProof(p);
@@ -498,14 +500,14 @@ function cmdVerifyProof(o) {
   out(result);
   if (o.checkpoint !== undefined) {
     if (!(result.valid && result.anchored)) {
-      process.stderr.write(`kruger: proof NOT ANCHORED (${result.valid ? 'internally consistent but not tied to the pinned checkpoint' : 'invalid'}: ${result.errors.map((e) => e.code).join(', ')})\n`);
+      process.stderr.write(`clearstamp: proof NOT ANCHORED (${result.valid ? 'internally consistent but not tied to the pinned checkpoint' : 'invalid'}: ${result.errors.map((e) => e.code).join(', ')})\n`);
       process.exitCode = 2;
     }
   } else if (!result.valid) {
-    process.stderr.write(`kruger: proof INVALID (${result.errors.map((e) => e.code).join(', ')})\n`);
+    process.stderr.write(`clearstamp: proof INVALID (${result.errors.map((e) => e.code).join(', ')})\n`);
     process.exitCode = 2;
   } else {
-    process.stderr.write('kruger: proof is internally consistent but NOT anchored (no --checkpoint given)\n');
+    process.stderr.write('clearstamp: proof is internally consistent but NOT anchored (no --checkpoint given)\n');
   }
 }
 
@@ -517,7 +519,7 @@ async function cmdCheckpoint(o) {
   } else {
     const { blocks, parseErrors } = loadBlocks(o['data-dir']);
     const r = parseErrors.length ? { valid: false, errors: parseErrors } : Ledger.validate(blocks);
-    if (!r.valid) throw new CliError(`refusing to checkpoint an invalid chain (${r.errors.length} error(s)); run: kruger verify --data-dir ${o['data-dir']}`);
+    if (!r.valid) throw new CliError(`refusing to checkpoint an invalid chain (${r.errors.length} error(s)); run: clearstamp verify --data-dir ${o['data-dir']}`);
     const h = blocks[blocks.length - 1];
     cp = { index: h.index, hash: h.hash, ts: h.ts, ledger: blocks[0].hash };
   }
@@ -549,12 +551,123 @@ function cmdDecrypt(o) {
   }
 }
 
+function cmdAgentPack(o) {
+  const dir = need(o, 'data-dir', 'agent-pack');
+  const outFile = need(o, 'out', 'agent-pack');
+  const { blocks, parseErrors } = loadBlocks(dir);
+  if (parseErrors.length) throw new CliError(`refusing to build a pack: ${parseErrors[0].message}`);
+  const checkpoint = o.checkpoint !== undefined ? readCheckpointFile(o.checkpoint) : undefined;
+  let pack;
+  try {
+    pack = agent.buildEvidencePack({ blocks, checkpoint, from: o.from, to: o.to, session: o.session, agentId: o.agent, complete: !!o.complete });
+  } catch (e) {
+    throw new CliError(e.message);
+  }
+  writeJsonFile(outFile, pack, { force: !!o.force });
+  if (o.report !== undefined) writeNewFile(o.report, agent.renderPackReport(pack, agent.verifyEvidencePack(pack)), { force: !!o.force });
+  out({ ok: true, out: outFile, report: o.report, checkpoint: pack.checkpoint, ledger: pack.ledger, complete: pack.complete, skipped: pack.skipped.length, summary: pack.summary });
+}
+
+function cmdVerifyPack(o) {
+  const pack = readJsonFile(need(o, 'pack', 'verify-pack'), 'pack');
+  const pinned = o.checkpoint !== undefined ? readCheckpointFile(o.checkpoint) : undefined;
+  const r = agent.verifyEvidencePack(pack, pinned);
+  const result = { valid: r.valid, anchored: r.anchored, complete: r.complete, errors: r.errors, warnings: r.warnings, summary: r.summary };
+  if (!pinned) result.note = 'anchored: false. Without --checkpoint this only shows the pack is self-consistent; anyone can build one. Compare it with a checkpoint you obtained independently.';
+  if (o.report !== undefined) writeNewFile(o.report, agent.renderPackReport(pack, r), { force: !!o.force });
+  out(result);
+  if (!r.valid || (pinned && !r.anchored)) {
+    process.stderr.write(`clearstamp: evidence pack ${r.valid ? 'NOT ANCHORED' : 'INVALID'} (${r.errors.map((e) => e.code).join(', ')})\n`);
+    process.exitCode = 2;
+  } else if (o.strict && (r.warnings.length || !r.complete)) {
+    process.stderr.write(`clearstamp: --strict: ${r.complete ? '' : 'pack is not complete; '}${r.warnings.map((w) => w.code).join(', ')}\n`);
+    process.exitCode = 2;
+  } else if (!pinned) {
+    process.stderr.write('clearstamp: evidence pack is self-consistent but NOT anchored (no --checkpoint given)\n');
+  }
+}
+
+function checkpointDigestOrFail(file) {
+  const cp = readCheckpointFile(file);
+  try {
+    return { cp, digest: timestamp.checkpointDigest(cp) };
+  } catch (e) {
+    throw new CliError(`checkpoint file ${file}: ${e.message}`);
+  }
+}
+
+async function cmdTimestamp(o) {
+  const { cp, digest } = checkpointDigestOrFail(need(o, 'checkpoint', 'timestamp'));
+  const outFile = need(o, 'out', 'timestamp');
+  // check before contacting the TSA, so a refused overwrite does not waste a request
+  if (fs.lstatSync(outFile, { throwIfNoEntry: false }) && !o.force) throw new CliError(`refusing to overwrite existing file ${outFile} (use --force to replace a regular file)`);
+  const url = o.tsa === undefined ? timestamp.DEFAULT_TSA_URL : o.tsa;
+  let r;
+  try {
+    r = await timestamp.requestTimestamp(digest, { url, timeoutMs: HTTP_TIMEOUT_MS });
+  } catch (e) {
+    throw new CliError(`timestamp: ${e.message}`);
+  }
+  // The reply already matches the digest and nonce; also check its signature before saving it (the chain is checked by
+  // verify-timestamp, which needs the TSA's CA certificate).
+  const v = timestamp.verifyTimestamp(r.response, digest, { nonce: r.nonce });
+  if (!v.valid) throw new CliError(`timestamp: the TSA reply does not verify, not saved (${v.errors.map((e) => e.code).join(', ')})`, 2);
+  writeNewFile(outFile, r.response, { force: !!o.force });
+  out({
+    ok: true, out: outFile, digest: r.digest, genTime: r.genTime, serialNumber: r.serialNumber, policy: r.policy, tsa: r.tsa, tsaUrl: r.url,
+    checkpoint: { ledger: cp.ledger, index: cp.index, hash: cp.hash },
+  });
+  process.stderr.write('clearstamp: timestamp saved. Check it, including the TSA certificate chain, with `clearstamp verify-timestamp --ca <tsa-ca.pem>`\n');
+}
+
+function cmdVerifyTimestamp(o) {
+  const { digest } = checkpointDigestOrFail(need(o, 'checkpoint', 'verify-timestamp'));
+  const tsrFile = need(o, 'tsr', 'verify-timestamp');
+  let der;
+  try {
+    der = fs.readFileSync(tsrFile);
+  } catch (e) {
+    throw new CliError(`cannot read timestamp file ${tsrFile}: ${e.code || e.message}`);
+  }
+  let trustedCerts;
+  if (o.ca !== undefined) {
+    trustedCerts = o.ca.map((f) => {
+      try {
+        return fs.readFileSync(f);
+      } catch (e) {
+        throw new CliError(`cannot read CA file ${f}: ${e.code || e.message}`);
+      }
+    });
+  }
+  const r = timestamp.verifyTimestamp(der, digest, { trustedCerts });
+  const badCa = r.errors.find((e) => e.code === 'TS_BAD_TRUST_ANCHOR');
+  if (badCa) throw new CliError(`--ca: ${badCa.message}`);
+  const result = {
+    valid: r.valid, chainTrusted: r.chainTrusted, genTime: r.genTime, serialNumber: r.serialNumber, policy: r.policy, tsa: r.tsa,
+    digest: digest.toString('hex'), errors: r.errors, warnings: r.warnings,
+  };
+  if (r.valid && !r.chainTrusted) result.note = 'chainTrusted: false. The signature matches the certificate in the token, but nothing shows that certificate belongs to a TSA you trust. Pass the TSA CA certificate with --ca.';
+  out(result);
+  if (!r.valid) {
+    process.stderr.write(`clearstamp: timestamp INVALID (${r.errors.map((e) => e.code).join(', ')})\n`);
+    process.exitCode = 2;
+  } else if (!r.chainTrusted) {
+    if (o['allow-untrusted-chain']) {
+      process.stderr.write('clearstamp: timestamp signature is valid but the TSA certificate chain was NOT checked (no --ca given)\n');
+    } else {
+      // A token signed by any self-made certificate would pass the checks above, so an unchecked chain is not a pass.
+      process.stderr.write('clearstamp: the TSA certificate chain was NOT checked. Pass the TSA CA certificate with --ca, or --allow-untrusted-chain to accept the signature alone\n');
+      process.exitCode = 2;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- command table / help
 
 const COMMANDS = {
   keygen: {
     summary: 'create an encrypted Ed25519 keystore and print the actor id (public key hex)',
-    usage: 'kruger keygen --out <keystore> [--force]',
+    usage: 'clearstamp keygen --out <keystore> [--force]',
     options: { out: { type: 'string' }, force: { type: 'boolean' } },
     help: [
       '  --out <path>   where to write the keystore (must not exist; created with mode 0600, never through a symlink)',
@@ -567,14 +680,14 @@ const COMMANDS = {
   },
   append: {
     summary: 'build and sign an entry; write it to a file or POST it to a server',
-    usage: 'kruger append --keystore <path> --type <string> --data <json|@file> [--encrypt-key-file <path>] [--key-id <id>] [--ledger <id>] [--out <file> | --server <url>] [--force]',
+    usage: 'clearstamp append --keystore <path> --type <string> --data <json|@file> [--encrypt-key-file <path>] [--key-id <id>] [--ledger <id>] [--out <file> | --server <url>] [--force]',
     options: {
       keystore: { type: 'string' }, type: { type: 'string' }, data: { type: 'string' },
       'encrypt-key-file': { type: 'string' }, 'key-id': { type: 'string' }, out: { type: 'string' }, server: { type: 'string' },
       ledger: { type: 'string' }, force: { type: 'boolean' },
     },
     help: [
-      '  --keystore <path>          keystore made by `kruger keygen` (passphrase from KRUGER_PASSPHRASE or prompt)',
+      '  --keystore <path>          keystore made by `clearstamp keygen` (passphrase from KRUGER_PASSPHRASE or prompt)',
       '  --type <string>            entry type, e.g. "login" (non-empty)',
       '  --data <json|@file>        payload data: inline JSON, or @path to read JSON from a file',
       '  --encrypt-key-file <path>  encrypt the payload with AES-256-GCM; file holds 32 raw bytes or 64 hex chars',
@@ -594,7 +707,7 @@ const COMMANDS = {
   },
   serve: {
     summary: 'run the HTTP ledger server',
-    usage: 'kruger serve --data-dir <dir> --port <n> [--host 127.0.0.1] [--allow <actorHex>]... [--auto-seal-ms <n>] [--pin <checkpoint.json>]\n         [--open-registration] [--trust-proxy] [--max-body-bytes <n>] [--rate-ip <n>] [--rate-actor <n>] [--rate-global <n>]\n         [--skew-ms <n>] [--max-store-bytes <n>]',
+    usage: 'clearstamp serve --data-dir <dir> --port <n> [--host 127.0.0.1] [--allow <actorHex>]... [--auto-seal-ms <n>] [--pin <checkpoint.json>]\n         [--open-registration] [--trust-proxy] [--max-body-bytes <n>] [--rate-ip <n>] [--rate-actor <n>] [--rate-global <n>]\n         [--skew-ms <n>] [--max-store-bytes <n>]',
     options: {
       'data-dir': { type: 'string' }, port: { type: 'string' }, host: { type: 'string' },
       allow: { type: 'string', multiple: true }, 'auto-seal-ms': { type: 'string' }, pin: { type: 'string' },
@@ -624,14 +737,14 @@ const COMMANDS = {
   },
   seal: {
     summary: 'ask a server to seal pending entries into a block (admin)',
-    usage: 'kruger seal --server <url>',
+    usage: 'clearstamp seal --server <url>',
     options: { server: { type: 'string' } },
     help: ['  --server <url>   server base URL', '', 'Admin token from the KRUGER_ADMIN_TOKEN environment variable.'],
     run: cmdSeal,
   },
   verify: {
     summary: 'offline: validate the chain in a data directory (exit 0 valid, 2 invalid)',
-    usage: 'kruger verify --data-dir <dir> [--checkpoint <file>]',
+    usage: 'clearstamp verify --data-dir <dir> [--checkpoint <file>]',
     options: { 'data-dir': { type: 'string' }, checkpoint: { type: 'string' } },
     help: [
       '  --data-dir <dir>      directory containing blocks.jsonl',
@@ -643,36 +756,106 @@ const COMMANDS = {
   },
   proof: {
     summary: 'fetch an inclusion proof for a sealed entry',
-    usage: 'kruger proof --server <url> --id <entry id> [--out <file>] [--force]',
+    usage: 'clearstamp proof --server <url> --id <entry id> [--out <file>] [--force]',
     options: { server: { type: 'string' }, id: { type: 'string' }, out: { type: 'string' }, force: { type: 'boolean' } },
-    help: ['  --server <url>   server base URL', '  --id <entry id>  id printed by `kruger append`', '  --out <file>     save the proof here (refuses to overwrite)', '  --force          allow --out to replace an existing regular file'],
+    help: ['  --server <url>   server base URL', '  --id <entry id>  id printed by `clearstamp append`', '  --out <file>     save the proof here (refuses to overwrite)', '  --force          allow --out to replace an existing regular file'],
     run: cmdProof,
   },
   'verify-proof': {
     summary: 'offline: verify an inclusion proof, optionally against a pinned checkpoint',
-    usage: 'kruger verify-proof --proof <file> [--checkpoint <file>]',
+    usage: 'clearstamp verify-proof --proof <file> [--checkpoint <file>]',
     options: { proof: { type: 'string' }, checkpoint: { type: 'string' } },
     help: [
-      '  --proof <file>        proof JSON from `kruger proof`',
+      '  --proof <file>        proof JSON from `clearstamp proof`',
       '  --checkpoint <file>   checkpoint JSON; the proof must be for exactly that block (same index and hash)',
       '',
       'With --checkpoint: exit 0 only if the proof is valid AND anchored to that block; exit 2 otherwise (the output says which).',
       'Without --checkpoint the proof is only checked for internal consistency (entry committed to its own block header).',
       'It prints "anchored": false because anyone can build a self-consistent proof. To cover an older block, pin a recent',
-      'checkpoint and run `kruger verify --data-dir <dir> --checkpoint <file>` on the chain.',
+      'checkpoint and run `clearstamp verify --data-dir <dir> --checkpoint <file>` on the chain.',
     ],
     run: cmdVerifyProof,
   },
   checkpoint: {
     summary: 'print (and optionally save) the current head checkpoint',
-    usage: 'kruger checkpoint (--server <url> | --data-dir <dir>) [--out <file>] [--force]',
+    usage: 'clearstamp checkpoint (--server <url> | --data-dir <dir>) [--out <file>] [--force]',
     options: { server: { type: 'string' }, 'data-dir': { type: 'string' }, out: { type: 'string' }, force: { type: 'boolean' } },
     help: ['  --server <url>    read from a running server', '  --data-dir <dir>  compute offline from blocks.jsonl (chain must validate)', '  --out <file>      also save as JSON (refuses to overwrite)', '  --force           allow --out to replace an existing regular file', '', 'Prints {index, hash, ts, ledger}; `ledger` is the ledger id (genesis block hash) that `append --ledger` needs.'],
     run: cmdCheckpoint,
   },
+  'agent-pack': {
+    summary: 'offline: export an evidence pack of AI agent actions (entries, proofs, header chain, control mapping)',
+    usage: 'clearstamp agent-pack --data-dir <dir> --out <file> [--checkpoint <file>] [--from <iso>] [--to <iso>] [--session <id>] [--agent <id>] [--complete] [--report <file.md>] [--force]',
+    options: {
+      'data-dir': { type: 'string' }, out: { type: 'string' }, checkpoint: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
+      session: { type: 'string' }, agent: { type: 'string' }, complete: { type: 'boolean' }, report: { type: 'string' }, force: { type: 'boolean' },
+    },
+    help: [
+      '  --data-dir <dir>     directory containing blocks.jsonl (the chain must validate)',
+      '  --out <file>         where to write the pack JSON (refuses to overwrite)',
+      '  --checkpoint <file>  anchor the pack to this checkpoint (default: the current head). Publish it somewhere independent.',
+      '  --from / --to <iso>  only events with ts in this range',
+      '  --session <id>       only one agent session;  --agent <id>  only one agent',
+      '  --complete           also include every entry of every block (non-agent ones too) so the verifier can confirm',
+      '                       no matching agent event was left out. Without it a pack proves inclusion, not completeness.',
+      '  --report <file.md>   also write a short human-readable report',
+      '',
+      'Only sealed, plaintext agent.* entries are exported. Content is never in the pack: entries carry keyed commitments only.',
+    ],
+    run: cmdAgentPack,
+  },
+  'verify-pack': {
+    summary: 'offline: verify an agent evidence pack, optionally against a pinned checkpoint',
+    usage: 'clearstamp verify-pack --pack <file> [--checkpoint <file>] [--strict] [--report <file.md>] [--force]',
+    options: { pack: { type: 'string' }, checkpoint: { type: 'string' }, strict: { type: 'boolean' }, report: { type: 'string' }, force: { type: 'boolean' } },
+    help: [
+      '  --pack <file>        evidence pack from `clearstamp agent-pack`',
+      '  --checkpoint <file>  checkpoint you obtained independently; the pack must be anchored to exactly that block',
+      '  --strict             also exit 2 when the pack is not complete or has any warning (gaps, open sessions, ...)',
+      '  --report <file.md>   also write a short human-readable report',
+      '',
+      'Checks header hashes and links, every entry signature and schema, every inclusion proof, and the order of each session.',
+      'With --checkpoint: exit 0 only if valid AND anchored, 2 otherwise. Without it: exit 0 if self-consistent, 2 if invalid.',
+    ],
+    run: cmdVerifyPack,
+  },
+  timestamp: {
+    summary: 'get an RFC 3161 trusted timestamp for a checkpoint from a timestamping authority (TSA)',
+    usage: 'clearstamp timestamp --checkpoint <file> --out <file.tsr> [--tsa <url>] [--force]',
+    options: { checkpoint: { type: 'string' }, out: { type: 'string' }, tsa: { type: 'string' }, force: { type: 'boolean' } },
+    help: [
+      '  --checkpoint <file>  checkpoint JSON from `clearstamp checkpoint` (needs ledger, index and hash)',
+      `  --out <file.tsr>     where to save the TSA reply (DER, refuses to overwrite)`,
+      `  --tsa <url>          TSA endpoint (default ${timestamp.DEFAULT_TSA_URL})`,
+      '  --force              allow --out to replace an existing regular file',
+      '',
+      'Sends only SHA-256(canonical JSON of {ledger, index, hash}) and a random nonce to the TSA. Checks the reply is granted,',
+      'is for this digest and nonce, and that its signature verifies, then saves it. Prints the digest and genTime.',
+      'Check the TSA certificate chain later with `clearstamp verify-timestamp --ca <tsa-ca.pem>`.',
+    ],
+    run: cmdTimestamp,
+  },
+  'verify-timestamp': {
+    summary: 'offline: verify an RFC 3161 timestamp of a checkpoint (exit 0 valid, 2 invalid)',
+    usage: 'clearstamp verify-timestamp --checkpoint <file> --tsr <file.tsr> (--ca <pem>... | --allow-untrusted-chain)',
+    options: { checkpoint: { type: 'string' }, tsr: { type: 'string' }, ca: { type: 'string', multiple: true }, 'allow-untrusted-chain': { type: 'boolean' } },
+    help: [
+      '  --checkpoint <file>  the checkpoint JSON that was timestamped',
+      '  --tsr <file.tsr>     TSA reply saved by `clearstamp timestamp` (a bare TimeStampToken is accepted too)',
+      '  --ca <pem>           TSA CA certificate (PEM or DER) to check the chain against; repeat for several.',
+      '                       The TSA certificate itself is accepted as a pinned trust anchor.',
+      '',
+      'Checks the message imprint, the signed attributes, the TSA signature, the ESS signing-certificate binding, the',
+      'timeStamping key usage and the certificate validity at genTime. Without --ca the chain is NOT checked: the output says',
+      '"chainTrusted": false with a TS_UNTRUSTED_CHAIN warning, and the exit code is 2 unless --allow-untrusted-chain is given.',
+      'Revocation (CRL/OCSP) is not checked.',
+      'Exit code 0 = valid, 2 = invalid or chain not checked, 1 = could not run (including an unreadable --ca file).',
+    ],
+    run: cmdVerifyTimestamp,
+  },
   decrypt: {
     summary: 'offline: decrypt an encrypted entry payload to stdout',
-    usage: 'kruger decrypt --entry <file> --key-file <path>',
+    usage: 'clearstamp decrypt --entry <file> --key-file <path>',
     options: { entry: { type: 'string' }, 'key-file': { type: 'string' } },
     help: [
       '  --entry <file>     full signed entry JSON (a bare payload envelope cannot be decrypted: it is bound to its entry)',
@@ -688,14 +871,14 @@ const COMMANDS = {
 function topHelp() {
   const w = Math.max(...Object.keys(COMMANDS).map((k) => k.length));
   return [
-    'kruger: tamper-evident audit ledger',
+    'clearstamp: tamper-evident audit ledger',
     '',
-    'Usage: kruger <command> [options]',
+    'Usage: clearstamp <command> [options]',
     '',
     'Commands:',
     ...Object.entries(COMMANDS).map(([k, c]) => `  ${k.padEnd(w)}  ${c.summary}`),
     '',
-    'Run `kruger <command> --help` for options. Output is JSON on stdout; errors go to stderr.',
+    'Run `clearstamp <command> --help` for options. Output is JSON on stdout; errors go to stderr.',
     'Environment: KRUGER_PASSPHRASE (keystore passphrase), KRUGER_ADMIN_TOKEN (serve, seal), KRUGER_ALLOWED_ACTORS (serve).',
     '',
   ].join('\n');
@@ -712,7 +895,7 @@ async function main(argv) {
     return 0;
   }
   const cmd = Object.prototype.hasOwnProperty.call(COMMANDS, name) ? COMMANDS[name] : null;
-  if (!cmd) throw new CliError(`unknown command: ${name} (see: kruger --help)`);
+  if (!cmd) throw new CliError(`unknown command: ${name} (see: clearstamp --help)`);
   let parsed;
   try {
     parsed = parseArgs({
@@ -722,7 +905,7 @@ async function main(argv) {
       strict: true,
     });
   } catch (e) {
-    throw new CliError(`${name}: ${e.message.split('\n')[0]} (see: kruger ${name} --help)`);
+    throw new CliError(`${name}: ${e.message.split('\n')[0]} (see: clearstamp ${name} --help)`);
   }
   if (parsed.values.help) {
     process.stdout.write(`${cmd.summary}\n\nUsage:\n  ${cmd.usage}\n\nOptions:\n${cmd.help.join('\n')}\n`);
@@ -735,7 +918,7 @@ async function main(argv) {
 main(process.argv.slice(2)).then(
   (code) => { process.exitCode = code; },
   (e) => {
-    process.stderr.write(`kruger: ${e instanceof CliError ? e.message : `unexpected error: ${e && e.stack ? e.stack : e}`}\n`);
+    process.stderr.write(`clearstamp: ${e instanceof CliError ? e.message : `unexpected error: ${e && e.stack ? e.stack : e}`}\n`);
     process.exitCode = e instanceof CliError ? e.exitCode : 1;
   },
 );

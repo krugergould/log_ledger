@@ -1,4 +1,4 @@
-# kruger-chain design: tamper-evident audit ledger
+# clearstamp design: tamper-evident audit ledger
 
 Goal: a real, usable append-only audit ledger. Anyone holding a checkpoint (head hash) can detect
 any later edit, deletion or reordering of history. Entries are signed by their author, payloads can
@@ -83,7 +83,7 @@ src/server.js      createServer({ ledger, store, detector, config }) built on no
                      POST /entries   (signed entry; actor allowlist optional; body-size cap; per-IP and per-actor rate limit)
                      POST /seal      (admin token, timing-safe compare)      GET /blocks  GET /blocks/:index
                      GET /entries/:id/proof   GET /verify (full-chain validation)   GET /checkpoint   GET /anomalies (admin)   GET /health
-bin/kruger.js      CLI: keygen | append | seal | verify | serve | proof | checkpoint
+bin/clearstamp.js      CLI: keygen | append | seal | verify | serve | proof | checkpoint
 Also: Dockerfile, .github/workflows/ci.yml (node --test), README.md, SECURITY.md (threat model, what is and is not guaranteed).
 
 ## Threat model (put in SECURITY.md)

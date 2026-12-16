@@ -9,7 +9,7 @@ const { FileStore } = require('../src/store');
 const { Ledger } = require('../src/ledger');
 const { generateKeyPair, signEntry } = require('../src/crypto');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-store-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-store-'));
 const rm = (d) => fs.rmSync(d, { recursive: true, force: true });
 const kp = generateKeyPair();
 let n = 0;

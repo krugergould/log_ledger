@@ -20,7 +20,7 @@ function entryFor(kp, over = {}) {
 }
 
 async function harness(config = {}, fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-http-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-http-'));
   const svc = openService({ dataDir: dir, config: { adminToken: TOKEN, log: () => {}, ...config } });
   CUR = svc.ledger.id;
   await new Promise((r) => svc.server.listen(0, '127.0.0.1', r));
@@ -220,7 +220,7 @@ test('persistence: 201 means the entry is already in the WAL', () => harness({},
 }));
 
 test('restart persistence: same head, pending recovered, then sealable', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-restart-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-restart-'));
   try {
     const kp = generateKeyPair();
     const cfg = { adminToken: TOKEN, log: () => {} };
@@ -250,7 +250,7 @@ test('restart persistence: same head, pending recovered, then sealable', async (
 });
 
 test('/verify is valid on the live chain; tampering on disk is caught on reload (refuses to start)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-tamper-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-tamper-'));
   try {
     const cfg = { adminToken: TOKEN, log: () => {} };
     let svc = openService({ dataDir: dir, config: cfg });
@@ -318,7 +318,7 @@ test('storage failure: 503 and writes disabled, health degraded', () => harness(
 }));
 
 test('createServer refuses a missing or short admin token', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-cs-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-cs-'));
   const svc = openService({ dataDir: dir, config: { adminToken: TOKEN, log: () => {} } });
   try {
     for (const t of [undefined, '', 'short', 'x'.repeat(15), 12345678901234567]) {
@@ -569,7 +569,7 @@ test('disk fill: maxStoreBytes makes writes 507, /health shows full; 0 means unl
   await harness({ maxStoreBytes: 0 }, async ({ call }) => {
     for (let i = 0; i < 5; i++) assert.strictEqual((await call('POST', '/entries', { body: entryFor(generateKeyPair()) })).status, 201);
   });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-cfg-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-cfg-'));
   const svc = openService({ dataDir: dir, config: { adminToken: TOKEN, log: () => {} } });
   try {
     assert.throws(() => createServer({ ledger: svc.ledger, store: svc.store, config: { adminToken: TOKEN, maxStoreBytes: -1 } }), /maxStoreBytes/);
@@ -584,7 +584,7 @@ test('allowlist: /health exposes only a boolean; requireAllowlist makes createSe
     assert.strictEqual(h.body.allowlist, true);
     assert.ok(!h.text.includes(kp.publicKey));
   });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kruger-cfg-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearstamp-cfg-'));
   const svc = openService({ dataDir: dir, config: { adminToken: TOKEN, log: () => {} } });
   try {
     for (const allowedActors of [undefined, []]) {

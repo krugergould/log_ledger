@@ -1,12 +1,31 @@
 {
-  "name": "kruger-chain",
+  "name": "clearstamp",
   "version": "0.2.0",
-  "description": "Tamper-evident audit ledger: signed entries, Merkle-sealed hash-chained blocks, optional encrypted payloads, zero dependencies.",
+  "description": "Tamper-evident, verifiable audit log for AI agent actions: signed, hash-chained, Merkle-sealed entries, evidence packs and RFC 3161 timestamps. Zero dependencies.",
+  "keywords": [
+    "ai-agents",
+    "audit-log",
+    "tamper-evident",
+    "evidence",
+    "compliance",
+    "eu-ai-act",
+    "soc2",
+    "merkle",
+    "ed25519",
+    "rfc3161",
+    "mcp",
+    "ai-sdk"
+  ],
   "author": "krugergould",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/krugergould/log_ledger.git"
+  },
   "type": "commonjs",
   "main": "src/ledger.js",
   "bin": {
-    "kruger": "bin/kruger.js"
+    "clearstamp": "bin/clearstamp.js",
+    "kruger": "bin/clearstamp.js"
   },
   "files": [
     "bin",

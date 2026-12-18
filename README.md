@@ -1,4 +1,7 @@
-# kruger-chain
+# Clearstamp (kruger-chain)
+
+Clearstamp is the new product name for kruger-chain. The rename is still in review, so on this branch the npm package
+is still `kruger-chain` and the CLI is still `kruger`; every command below uses those names.
 
 A tamper-evident audit ledger. Entries are signed by their author with Ed25519, grouped into blocks whose
 Merkle roots are hash-chained with SHA-256, and optionally encrypted with AES-256-GCM. Anyone who holds a
@@ -54,6 +57,8 @@ Output files are never overwritten (and symlinks are never followed) unless you 
 
 No server needed? Run `node examples/quickstart.js` for the same flow using the library in-process.
 Full reference: [docs/USAGE.md](docs/USAGE.md).
+
+Landing page: [docs/landing/index.html](docs/landing/index.html) (a single static file; open it in a browser).
 
 ## How encryption works
 
@@ -170,7 +175,8 @@ See [examples/quickstart.js](examples/quickstart.js).
 ## Development
 
 ```sh
-npm test          # node --test, no dependencies to install
+npm test                    # node --test test/*.test.js, no dependencies to install
+node examples/quickstart.js # in-process demo: sign, seal, prove, then show tampering is caught
 ```
 
 Design notes: [docs/DESIGN.md](docs/DESIGN.md). Threat model and reporting: [SECURITY.md](SECURITY.md).

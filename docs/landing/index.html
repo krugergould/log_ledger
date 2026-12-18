@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clearstamp: a tamper-evident audit ledger</title>
+<meta name="description" content="Clearstamp signs every audit entry, chains blocks with SHA-256 and lets anyone holding a checkpoint detect edits, deletions, reordering and truncation. Zero dependencies, Node 20+.">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2306281a'/%3E%3Cpath d='M9 16.5l4.5 4.5L23 11.5' fill='none' stroke='%233ddc97' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0a0e13;--bg2:#0f151c;--card:#121a23;--line:#1f2b37;--ink:#e8eef4;--soft:#a3b1bf;
+  --acc:#3ddc97;--acc-ink:#05241a;--acc-soft:rgba(61,220,151,.12);--bad:#ff7b7b;--bad-soft:rgba(255,123,123,.12);
+  --code:#0d1319;--shadow:0 24px 60px -30px rgba(0,0,0,.7);
+  --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+@media (prefers-color-scheme:light){
+  :root{--bg:#f6f8fa;--bg2:#eef2f5;--card:#ffffff;--line:#dbe2e8;--ink:#0d1620;--soft:#4a5867;
+  --acc:#047857;--acc-ink:#ffffff;--acc-soft:rgba(4,120,87,.09);--bad:#b42318;--bad-soft:rgba(180,35,24,.08);
+  --code:#0d1319;--shadow:0 24px 60px -34px rgba(13,22,32,.35)}
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--acc);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--acc);outline-offset:3px;border-radius:6px}
+.skip{position:absolute;left:-999px;top:8px;background:var(--acc);color:var(--acc-ink);padding:8px 14px;border-radius:8px;z-index:10}
+.skip:focus{left:12px}
+.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+header.top{position:sticky;top:0;z-index:5;backdrop-filter:saturate(1.4) blur(12px);-webkit-backdrop-filter:saturate(1.4) blur(12px);background:var(--bg);background:color-mix(in srgb,var(--bg) 78%,transparent);border-bottom:1px solid var(--line)}
+.nav{display:flex;align-items:center;justify-content:space-between;height:64px;gap:16px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.01em;color:var(--ink);text-decoration:none;font-size:18px}
+.nav ul{display:flex;gap:22px;list-style:none;margin:0;padding:0}
+.nav ul a{color:var(--soft);text-decoration:none;font-size:15px}
+.nav ul a:hover{color:var(--ink)}
+@media (max-width:760px){.nav ul{display:none}}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 20px;border-radius:12px;font-weight:650;font-size:16px;text-decoration:none;border:1px solid transparent;cursor:pointer;font-family:inherit;transition:transform .15s ease,background .15s ease}
+.btn:hover{transform:translateY(-1px)}
+.btn-p{background:var(--acc);color:var(--acc-ink)}
+.btn-g{background:transparent;color:var(--ink);border-color:var(--line)}
+.btn-g:hover{background:var(--bg2)}
+.btn-sm{padding:8px 14px;font-size:14px;border-radius:10px}
+.hero{position:relative;overflow:hidden;padding:84px 0 72px}
+.hero::before{content:"";position:absolute;inset:-30% -10% auto auto;width:720px;height:720px;background:radial-gradient(closest-side,var(--acc-soft),transparent 70%);pointer-events:none}
+.hero-grid{display:grid;gap:48px;align-items:center;position:relative}
+@media (min-width:920px){.hero-grid{grid-template-columns:1.05fr .95fr}}
+.eyebrow{display:inline-flex;gap:8px;align-items:center;font:600 13px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--soft);border:1px solid var(--line);padding:8px 12px;border-radius:999px;background:var(--card)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--acc)}
+h1{font-size:clamp(38px,6vw,64px);line-height:1.03;letter-spacing:-.035em;margin:22px 0 18px;font-weight:780}
+h1 em{font-style:normal;color:var(--acc)}
+.lede{font-size:clamp(18px,2.1vw,21px);color:var(--soft);max-width:36ch;margin:0 0 30px}
+.ctas{display:flex;flex-wrap:wrap;gap:12px}
+.fine{font-size:14px;color:var(--soft);margin-top:18px}
+.art{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:22px;box-shadow:var(--shadow)}
+.art svg{display:block;width:100%;height:auto}
+.strip{border-block:1px solid var(--line);background:var(--bg2)}
+.strip ul{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 30px;list-style:none;margin:0;padding:18px 0;font:500 14px var(--mono);color:var(--soft)}
+section{padding:88px 0}
+.kicker{font:600 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--acc);margin:0 0 10px}
+h2{font-size:clamp(28px,4vw,42px);line-height:1.1;letter-spacing:-.025em;margin:0 0 16px;font-weight:750}
+.sub{color:var(--soft);max-width:60ch;margin:0 0 40px;font-size:18px}
+.steps{display:grid;gap:16px;counter-reset:s}
+@media (min-width:760px){.steps{grid-template-columns:repeat(2,1fr)}}
+@media (min-width:1040px){.steps{grid-template-columns:repeat(4,1fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px}
+.step{position:relative}
+.step::before{counter-increment:s;content:counter(s,decimal-leading-zero);font:600 13px var(--mono);color:var(--acc);display:block;margin-bottom:14px}
+.card h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
+.card p{margin:0;color:var(--soft);font-size:16px}
+.ico{width:40px;height:40px;border-radius:12px;background:var(--acc-soft);display:grid;place-items:center;margin-bottom:14px}
+.ico svg{width:22px;height:22px;stroke:var(--acc);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.demo{display:grid;gap:20px}
+@media (min-width:900px){.demo{grid-template-columns:.9fr 1.1fr}}
+.choices{display:grid;gap:10px}
+.choice{text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;color:var(--ink);font:inherit;cursor:pointer;transition:border-color .15s,background .15s}
+.choice:hover{border-color:var(--soft)}
+.choice[aria-pressed="true"]{border-color:var(--acc);background:var(--acc-soft)}
+.choice b{display:block;font-size:17px}
+.choice span{color:var(--soft);font-size:15px}
+.term{background:var(--code);color:#d7e2ec;border:1px solid #1f2b37;border-radius:18px;overflow:hidden;box-shadow:var(--shadow)}
+.term-bar{display:flex;gap:7px;align-items:center;padding:12px 16px;border-bottom:1px solid #1f2b37;font:500 13px var(--mono);color:#a3b1bf}
+.term-bar i{width:11px;height:11px;border-radius:50%;background:#2a3744;display:inline-block}
+.term pre{margin:0;padding:18px 20px;font:14px/1.7 var(--mono);white-space:pre-wrap;word-break:break-word;min-height:236px}
+.ok{color:#5ef0ad}.no{color:#ff9a9a}.c{color:#8fa0b1}
+.verdict{margin:14px 0 0;padding:14px 16px;border-radius:12px;font-size:16px}
+.verdict.good{background:var(--acc-soft);border:1px solid var(--acc);border:1px solid color-mix(in srgb,var(--acc) 40%,transparent)}
+.verdict.bad{background:var(--bad-soft);border:1px solid var(--bad);border:1px solid color-mix(in srgb,var(--bad) 40%,transparent)}
+.note{font-size:14px;color:var(--soft);margin-top:14px}
+.agents{display:grid;gap:28px;align-items:start}
+@media (min-width:900px){.agents{grid-template-columns:1fr 1fr}}
+.badge{display:inline-flex;align-items:center;gap:8px;font:600 13px var(--sans);padding:6px 12px;border-radius:999px;border:1px solid var(--line);color:var(--soft);background:var(--card);margin-bottom:14px}
+.badge .dot{background:#f5b84b}
+.list{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.list li{display:grid;grid-template-columns:22px 1fr;gap:12px;align-items:start}
+.list svg{width:22px;height:22px;margin-top:2px;stroke:var(--acc);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.grid3{display:grid;gap:16px}
+@media (min-width:760px){.grid3{grid-template-columns:repeat(2,1fr)}}
+@media (min-width:1040px){.grid3{grid-template-columns:repeat(4,1fr)}}
+.limits{display:grid;gap:14px}
+@media (min-width:760px){.limits{grid-template-columns:repeat(2,1fr)}}
+.limit{display:grid;grid-template-columns:auto 1fr;gap:14px;padding:18px 20px;border-radius:16px;border:1px solid var(--line);background:var(--card)}
+.limit b{display:block;margin-bottom:2px}
+.limit p{margin:0;color:var(--soft);font-size:16px}
+.limit svg{width:22px;height:22px;stroke:var(--soft);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;margin-top:3px}
+.try{background:linear-gradient(180deg,var(--bg2),var(--bg));border-top:1px solid var(--line)}
+.code{background:var(--code);color:#d7e2ec;border-radius:16px;border:1px solid #1f2b37;padding:20px 22px;font:14.5px/1.8 var(--mono);overflow-x:auto;margin:0 0 18px}
+.code .p{color:#5ef0ad;user-select:none}
+.cta-band{text-align:center;padding:72px 24px;border-radius:26px;border:1px solid var(--line);background:radial-gradient(120% 140% at 50% 0%,var(--acc-soft),transparent 60%),var(--card)}
+.cta-band .ctas{justify-content:center}
+footer{border-top:1px solid var(--line);padding:36px 0;color:var(--soft);font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-between}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
+@media (prefers-reduced-motion:no-preference){
+  .pulse{animation:pulse 3.2s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap nav">
+    <a class="brand" href="#top" aria-label="Clearstamp home">
+      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#06281a"/><path d="M9 16.5l4.5 4.5L23 11.5" fill="none" stroke="#3ddc97" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Clearstamp
+    </a>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#demo">Try to cheat</a></li>
+        <li><a href="#agents">AI agents</a></li>
+        <li><a href="#limits">Honest limits</a></li>
+      </ul>
+    </nav>
+    <a class="btn btn-p btn-sm" href="https://github.com/krugergould/log_ledger">View on GitHub</a>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" id="top" aria-labelledby="h-hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="eyebrow"><span class="dot" aria-hidden="true"></span>Open source &middot; zero dependencies</span>
+      <h1 id="h-hero">Know the moment your audit log <em>was changed.</em></h1>
+      <p class="lede">Clearstamp signs every entry and chains it into history. If anyone edits, deletes, reorders or cuts off past records, a quick offline check against your saved checkpoint shows it.</p>
+      <div class="ctas">
+        <a class="btn btn-p" href="https://github.com/krugergould/log_ledger">View on GitHub</a>
+        <a class="btn btn-g" href="#try">Run the 60-second demo</a>
+      </div>
+      <p class="fine">Library, command line tool and small HTTP server. Node 20 or newer. Built only on <code>node:crypto</code>.</p>
+    </div>
+
+    <div class="art" role="img" aria-label="Diagram: three sealed blocks linked by their hashes, with the newest block's hash saved as a checkpoint outside the operator's control.">
+      <svg viewBox="0 0 460 300" aria-hidden="true">
+        <defs>
+          <linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#3ddc97" stop-opacity=".9"/><stop offset="1" stop-color="#3ddc97" stop-opacity=".35"/></linearGradient>
+        </defs>
+        <g font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" fill="currentColor">
+          <g style="color:var(--soft)">
+            <rect x="10" y="40" width="120" height="132" rx="14" fill="none" stroke-width="1.5" style="stroke:var(--line)"/>
+            <text x="24" y="64" font-weight="700" font-size="13" style="fill:var(--ink)">Block 1</text>
+            <text x="24" y="88">prev 0000…</text>
+            <text x="24" y="106">root 9c1e…</text>
+            <rect x="24" y="118" width="92" height="8" rx="4" style="fill:var(--line)"/>
+            <rect x="24" y="132" width="70" height="8" rx="4" style="fill:var(--line)"/>
+            <text x="24" y="160" style="fill:var(--acc)">hash 4f2a…</text>
+
+            <rect x="170" y="40" width="120" height="132" rx="14" fill="none" stroke-width="1.5" style="stroke:var(--line)"/>
+            <text x="184" y="64" font-weight="700" font-size="13" style="fill:var(--ink)">Block 2</text>
+            <text x="184" y="88">prev 4f2a…</text>
+            <text x="184" y="106">root 71bd…</text>
+            <rect x="184" y="118" width="80" height="8" rx="4" style="fill:var(--line)"/>
+            <rect x="184" y="132" width="92" height="8" rx="4" style="fill:var(--line)"/>
+            <text x="184" y="160" style="fill:var(--acc)">hash a83c…</text>
+
+            <rect x="330" y="40" width="120" height="132" rx="14" stroke-width="1.5" style="fill:var(--acc-soft);stroke:var(--acc)"/>
+            <text x="344" y="64" font-weight="700" font-size="13" style="fill:var(--ink)">Block 3</text>
+            <text x="344" y="88">prev a83c…</text>
+            <text x="344" y="106">root e05f…</text>
+            <rect x="344" y="118" width="92" height="8" rx="4" style="fill:var(--line)"/>
+            <rect x="344" y="132" width="60" height="8" rx="4" style="fill:var(--line)"/>
+            <text x="344" y="160" style="fill:var(--acc)">hash 59f7…</text>
+          </g>
+          <path d="M130 106h40M290 106h40" stroke="url(#g1)" stroke-width="2.5" stroke-dasharray="4 5" fill="none"/>
+          <path d="M163 100l7 6-7 6M323 100l7 6-7 6" stroke-width="2" fill="none" stroke-linecap="round" style="stroke:var(--acc)"/>
+          <path d="M390 172v40" stroke-width="2" stroke-dasharray="3 5" fill="none" class="pulse" style="stroke:var(--acc)"/>
+          <g transform="translate(300 214)">
+            <rect width="180" height="62" rx="14" x="-30" stroke-width="1.5" style="fill:var(--card);stroke:var(--acc)"/>
+            <circle cx="-6" cy="31" r="13" style="fill:var(--acc)"/>
+            <path d="M-12 31l4 4 8-8" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--acc-ink)"/>
+            <text x="14" y="26" font-weight="700" font-size="12" style="fill:var(--ink)">Checkpoint</text>
+            <text x="14" y="44" style="fill:var(--soft)">index 3 &middot; 59f7…</text>
+          </g>
+          <text x="10" y="232" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" style="fill:var(--soft)">Publish the checkpoint</text>
+          <text x="10" y="250" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" style="fill:var(--soft)">somewhere the operator</text>
+          <text x="10" y="268" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" style="fill:var(--soft)">does not control.</text>
+        </g>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<div class="strip" aria-label="Building blocks">
+  <ul class="wrap">
+    <li>Ed25519 signatures</li><li>SHA-256 hash chain</li><li>Merkle inclusion proofs</li><li>AES-256-GCM (optional)</li><li>scrypt keystores</li>
+  </ul>
+</div>
+
+<section id="how" aria-labelledby="h-how">
+  <div class="wrap">
+    <p class="kicker">How it works</p>
+    <h2 id="h-how">Four steps from entry to proof</h2>
+    <p class="sub">Each step uses standard primitives from Node's own crypto library. Nothing is invented, and no AI touches keys, hashing, signing or encryption.</p>
+    <div class="steps">
+      <article class="card step">
+        <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></div>
+        <h3>Sign</h3>
+        <p>Each author signs their entry with their own Ed25519 key. The signature covers the ledger's id, so it is valid on one ledger only.</p>
+      </article>
+      <article class="card step">
+        <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg></div>
+        <h3>Seal</h3>
+        <p>Pending entries are sealed into a block. A Merkle root covers every entry and its signature, and each block carries the SHA-256 hash of the one before it.</p>
+      </article>
+      <article class="card step">
+        <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></div>
+        <h3>Checkpoint</h3>
+        <p>Save the newest block's hash and publish it somewhere the operator does not control, such as a git tag or a trusted timestamp.</p>
+      </article>
+      <article class="card step">
+        <div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></div>
+        <h3>Verify</h3>
+        <p>Anyone with that checkpoint can check the whole chain offline, or check that one entry is included without seeing the rest.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="demo" aria-labelledby="h-demo" style="padding-top:0">
+  <div class="wrap">
+    <p class="kicker">Try to cheat</p>
+    <h2 id="h-demo">Pick a way to change history</h2>
+    <p class="sub">Each answer below is what the repo's own demo, <code>examples/quickstart.js</code>, reports when it runs that attack. Hashes are shortened.</p>
+    <div class="demo">
+      <div class="choices" role="group" aria-label="Choose an attack">
+        <button class="choice" type="button" data-s="clean" aria-pressed="true"><b>Leave it alone</b><span>Verify the untouched chain.</span></button>
+        <button class="choice" type="button" data-s="edit" aria-pressed="false"><b>Edit a past entry</b><span>Quietly change what someone recorded.</span></button>
+        <button class="choice" type="button" data-s="trunc" aria-pressed="false"><b>Cut off the newest block</b><span>Make recent records disappear.</span></button>
+        <button class="choice" type="button" data-s="proof" aria-pressed="false"><b>Show an old proof as current</b><span>Pass off a proof from another block.</span></button>
+      </div>
+      <div>
+        <div class="term">
+          <div class="term-bar"><i></i><i></i><i></i><span style="margin-left:8px">node examples/quickstart.js</span></div>
+          <pre id="out" aria-live="polite"></pre>
+        </div>
+        <p id="verdict" class="verdict good"></p>
+      </div>
+    </div>
+    <p class="note">Tamper-evident, not tamper-proof: Clearstamp cannot stop someone with access from changing files. It makes the change detectable by anyone who kept a checkpoint.</p>
+  </div>
+</section>
+
+<section id="agents" aria-labelledby="h-agents" style="background:var(--bg2);border-block:1px solid var(--line)">
+  <div class="wrap agents">
+    <div>
+      <span class="badge"><span class="dot" aria-hidden="true"></span>In review: draft pull request, not merged yet</span>
+      <p class="kicker">For AI agents</p>
+      <h2 id="h-agents">A record of what your agent did that an auditor can check</h2>
+      <p class="sub" style="margin-bottom:22px">Work in progress adds an agent recorder. Each model call, tool call, policy decision, approval and error becomes a signed, session-chained entry, and you can export an evidence pack someone else verifies offline.</p>
+      <a class="btn btn-g" href="https://github.com/krugergould/log_ledger/pulls">Follow the pull requests</a>
+    </div>
+    <div class="card">
+      <ul class="list">
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><div><b>Commitments, not content.</b> Prompts, outputs and tool inputs are stored as keyed HMAC commitments, so raw content stays in your systems.</div></li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><div><b>Evidence packs.</b> Export events for a time range, session or agent. A complete pack also shows no matching event was left out.</div></li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><div><b>Framework adapters.</b> Log tool calls from the Vercel AI SDK, the OpenAI Agents SDK and MCP clients, with no extra dependencies.</div></li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><div><b>Trusted timestamps.</b> Timestamp a checkpoint with an RFC 3161 authority to show when the evidence existed.</div></li>
+      </ul>
+      <p class="note" style="margin-top:18px">Evidence, not certification. A pack can support audit controls; it does not make anyone compliant with any law or standard. Events are signed by the agent's own key, so they show what the app recorded, not what the agent "really" did.</p>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="h-uses">
+  <div class="wrap">
+    <p class="kicker">Where it fits</p>
+    <h2 id="h-uses">Built for records people need to trust later</h2>
+    <p class="sub">A single-operator ledger for audit-log volumes. No coin, no token, no mining.</p>
+    <div class="grid3">
+      <article class="card"><div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div><h3>Audit logs</h3><p>Admin actions, access to sensitive records and configuration changes.</p></article>
+      <article class="card"><div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-4"/><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg></div><h3>Audit evidence</h3><p>Hand an auditor a block range and a checkpoint they can verify on their own machine.</p></article>
+      <article class="card"><div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg></div><h3>Provenance</h3><p>Record who produced or approved an artifact and when, with a proof for each entry.</p></article>
+      <article class="card"><div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></div><h3>Credential logs</h3><p>Log issuing and revoking certificates or API keys, with the details encrypted.</p></article>
+    </div>
+  </div>
+</section>
+
+<section id="limits" aria-labelledby="h-limits" style="padding-top:0">
+  <div class="wrap">
+    <p class="kicker">Honest limits</p>
+    <h2 id="h-limits">What it does not promise</h2>
+    <p class="sub">Security tools earn trust by being clear about their edges. These come straight from the project's README and security notes.</p>
+    <div class="limits">
+      <div class="limit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div><b>Checkpoints carry the trust</b><p>An operator can rewrite the whole chain if no checkpoint was published first. Publish them regularly, somewhere independent.</p></div></div>
+      <div class="limit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div><b>Truncation needs a checkpoint</b><p>A chain with its newest blocks cut off still validates on its own. Only a pinned checkpoint reveals it.</p></div></div>
+      <div class="limit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div><b>Times are claimed, not trusted</b><p>Authors set entry times, checked only against the server clock within a skew window.</p></div></div>
+      <div class="limit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div><b>Permanent by design</b><p>There is no delete. Keep data you may need to erase off the ledger, or encrypt it and destroy the key.</p></div></div>
+      <div class="limit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div><b>Anomaly flags are advisory</b><p>A small local statistical model flags unusual activity. It never blocks an entry and is not a security control.</p></div></div>
+      <div class="limit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><div><b>Young software</b><p>It has not had an independent security audit yet. The server speaks plain HTTP, so run it behind TLS.</p></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="try" class="try" aria-labelledby="h-try">
+  <div class="wrap">
+    <p class="kicker">Try it</p>
+    <h2 id="h-try">See it catch tampering in under a minute</h2>
+    <p class="sub">No packages to install. The demo creates a key, signs entries, seals a block, proves inclusion, then tampers with the chain and shows the checks fail.</p>
+<pre class="code" tabindex="0"><span class="p">$ </span>git clone https://github.com/krugergould/log_ledger
+<span class="p">$ </span>cd log_ledger
+<span class="p">$ </span>node examples/quickstart.js      <span class="c"># in-process demo, no server, no files</span>
+<span class="p">$ </span>npm test                         <span class="c"># runs node --test, nothing to download</span></pre>
+    <p class="note" style="margin-bottom:40px">The CLI and HTTP server are documented in <code>docs/USAGE.md</code>. Clearstamp is the new name for the project published as kruger-chain; the rename is in review, and the old <code>kruger</code> command stays as an alias.</p>
+    <div class="cta-band">
+      <h2>Make your audit trail something people can check.</h2>
+      <p class="sub" style="margin:0 auto 26px">Read the code, run the demo, and see exactly what it does and does not guarantee.</p>
+      <div class="ctas">
+        <a class="btn btn-p" href="https://github.com/krugergould/log_ledger">View on GitHub</a>
+        <a class="btn btn-g" href="https://github.com/krugergould/log_ledger/blob/master/SECURITY.md">Read the security notes</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Clearstamp &middot; tamper-evident audit ledger</span>
+    <span>Not a cryptocurrency. No independent security audit yet. Not a compliance certification.</span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var S={
+    clean:{o:'<span class="c"># untouched chain</span>\nsealed block: {"index":1,"entries":2,"hash":"59f7…99bf"}\ncheckpoint:   {"index":1,"hash":"59f7…99bf"}\nproof vs pinned checkpoint: {"valid":true,"anchored":true}\nchain valid: <span class="ok">true</span>',
+      v:'Passes. Every signature, Merkle root and hash link checks out, and the proof is anchored to the checkpoint.',g:1},
+    edit:{o:'<span class="c"># change one entry inside a sealed block</span>\ntampered chain valid: <span class="no">false</span>\ntampered chain errors: [<span class="no">"MERKLE_ROOT"</span>,<span class="no">"ENTRY_SIGNATURE"</span>]',
+      v:'Caught. The author\u2019s signature no longer matches, and the block\u2019s Merkle root no longer covers the entry.',g:0},
+    trunc:{o:'<span class="c"># drop the newest block</span>\ntruncated chain valid on its own: <span class="ok">true</span>\ntruncated chain vs pinned checkpoint: [<span class="no">"CHECKPOINT_TRUNCATED"</span>]',
+      v:'Caught, but only with a checkpoint. On its own the shorter chain still looks valid, which is why you publish checkpoints.',g:0},
+    proof:{o:'<span class="c"># an older block\u2019s proof against a newer checkpoint</span>\nolder proof vs newer checkpoint:\n  {"valid":true,"anchored":<span class="no">false</span>,\n   "errors":[<span class="no">"CHECKPOINT_HASH"</span>,<span class="no">"CHECKPOINT_INDEX"</span>]}',
+      v:'Not anchored. A proof only counts against a checkpoint of that exact block, so it cannot be passed off as current.',g:0}
+  };
+  var out=document.getElementById('out'),ver=document.getElementById('verdict'),btns=document.querySelectorAll('.choice');
+  function show(k){var s=S[k];out.innerHTML=s.o;ver.textContent=s.v;ver.className='verdict '+(s.g?'good':'bad');
+    btns.forEach(function(b){b.setAttribute('aria-pressed',b.getAttribute('data-s')===k?'true':'false')});}
+  btns.forEach(function(b){b.addEventListener('click',function(){show(b.getAttribute('data-s'))})});
+  show('clean');
+})();
+</script>
+</body>
+</html>
